@@ -82,6 +82,10 @@ NASDAQ100 = [
 # De-duplicated union, sorted — used as the default ticker list.
 UNIVERSE = sorted(set(SP500) | set(NASDAQ100))
 
+# Derived index-futures tickers (NQ from QQQ, ES from SPY) offered in the picker.
+FUTURES = ["ES", "NQ"]
+UNIVERSE = FUTURES + UNIVERSE
+
 
 # Curated ~50 highly-liquid, actively-optioned names for the fast synchronous
 # scanner (mega-caps + the most active single-names + the big index/sector ETFs).

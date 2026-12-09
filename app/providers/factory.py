@@ -17,6 +17,7 @@ log = logging.getLogger("factory")
 
 
 def build_provider():
+    from app.providers.derived import DerivedProvider
     if settings.live:
         from app.providers.schwab import SchwabChainClient
         from app.providers.token import SharedTokenProvider
@@ -26,8 +27,10 @@ def build_provider():
             log.warning("DATA_MODE=live but SCHWAB_TOKEN_SHARE_KEY (or MM_API_KEY) is unset — "
                         "Schwab chain calls will fail until the shared token is configured.")
         log.info("Chain source: LIVE Schwab (shared token via %s)", settings.token_url)
-        return SchwabChainClient(token_fn=token.get_token, invalidate_fn=token.invalidate)
-
-    from app.providers.mock import MockChainProvider
-    log.info("Chain source: MOCK (synthetic chain)")
-    return MockChainProvider()
+        inner = SchwabChainClient(token_fn=token.get_token, invalidate_fn=token.invalidate)
+    else:
+        from app.providers.mock import MockChainProvider
+        log.info("Chain source: MOCK (synthetic chain)")
+        inner = MockChainProvider()
+    # Wrap so NQ (from QQQ) and ES (from SPY) work everywhere.
+    return DerivedProvider(inner)

@@ -98,6 +98,11 @@ class MockChainProvider:
         """Synthetic latest 15m close ~ the anchor price (offline/CI)."""
         return _anchor_price(ticker)
 
+    def quote_last(self, symbol: str):
+        """No synthetic futures quote offline — derived tickers use the default
+        ratio (so NQ/ES still render in mock mode)."""
+        return None
+
     def daily_history(self, ticker: str, days: int) -> List[Candle]:
         """Deterministic synthetic daily candles with a realistic ADR + a clear
         widest session, so the range filter works offline / in CI."""
