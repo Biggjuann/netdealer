@@ -668,7 +668,8 @@ function render(d){
     const dist = spot ? (c-spot) : null;
     const dir = dist===null ? "" : (dist>=0 ? "▲ dealers pulling up "+fmt(Math.abs(dist))+" from spot"
                                              : "▼ dealers pulling down "+fmt(Math.abs(dist))+" from spot");
-    $("cSub").innerHTML = `<b>${d.ticker}</b> · exp <b>${d.expiry}</b> · netDIR at C ≈ <b>${pct(d.c_netdir)}</b><br>${dir}`;
+    const deriv = d.derived_from ? ` · <span class="reach max" title="${d.ticker} levels are ${d.derived_from} options × the live futures/ETF ratio">${d.derived_from} × ${Number(d.ratio).toFixed(4)}</span>` : "";
+    $("cSub").innerHTML = `<b>${d.ticker}</b> · exp <b>${d.expiry}</b> · netDIR at C ≈ <b>${pct(d.c_netdir)}</b>${deriv}<br>${dir}`;
   } else { $("cSub").textContent = d.note || "Not enough open interest to solve for C."; }
 
   $("sSpot").textContent = fmt(spot);

@@ -132,6 +132,11 @@ def net_dealer(ticker: str = Query(..., min_length=1),
     )
     payload = asdict(result)
     payload["mode"] = "live" if settings.live else "mock"
+    # Derived futures ticker (NQ/ES): note the ETF it came from and the live ratio.
+    info = getattr(provider, "info", lambda _t: None)(ticker)
+    if info:
+        payload["derived_from"] = info["base"]
+        payload["ratio"] = info["ratio"]
 
     # Best option picks for THIS ticker/expiry: contracts that profit most if
     # price pins to C. Side follows the dealer pull (C above spot -> calls).

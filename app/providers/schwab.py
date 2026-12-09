@@ -255,3 +255,21 @@ class SchwabChainClient:
             return float(bar["close"])
         except (KeyError, TypeError, ValueError):
             return None
+
+    def quote_last(self, symbol: str) -> Optional[float]:
+        """Last traded price for a symbol (used to size the futures/ETF ratio for
+        derived tickers like /ES, /NQ). Returns None on failure."""
+        r = self._get(f"{self.base}/marketdata/v1/quotes",
+                      params={"symbols": symbol, "fields": "quote"})
+        if r is None or r.status_code != 200:
+            return None
+        try:
+            body = r.json() or {}
+        except Exception:  # pragma: no cover - network
+            return None
+        q = (body.get(symbol) or {}).get("quote") or {}
+        for k in ("lastPrice", "mark", "closePrice", "last"):
+            v = _f(q.get(k))
+            if v > 0:
+                return v
+        return None

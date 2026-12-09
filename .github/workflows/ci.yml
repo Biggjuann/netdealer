@@ -48,6 +48,9 @@ jobs:
       - name: Run trade-store tests
         run: python tests/test_store.py
 
+      - name: Run derived-ticker tests
+        run: python tests/test_derived.py
+
       - name: Smoke-test the app boots (mock mode)
         env:
           DATA_MODE: mock
