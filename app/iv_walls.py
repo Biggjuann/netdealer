@@ -166,6 +166,9 @@ upCol  = input.color(color.red,    "Upper IV wall (floor)")
 loCol  = input.color(color.green,  "Lower IV wall (floor)")
 spkCol = input.color(color.orange, "IV spikes (demand)")
 spCol  = input.color(color.gray,   "Spot")
+upFill  = input.color(color.new(color.red, 72),    "Upper wall shade")
+loFill  = input.color(color.new(color.green, 72),  "Lower wall shade")
+spkFill = input.color(color.new(color.orange, 78), "Spike shade")
 showSpk = input.bool(true, "Show IV spikes")
 shade  = input.bool(true, "Shade zones")
 labOff = input.int(10, "Label offset (bars)", minval=0)
@@ -188,7 +191,7 @@ clearAll() =>
         linefill.delete(x)
     array.clear(F)
 
-drawWall(lo, hi, pk, iv, col, name, sty, x1, x2, xl) =>
+drawWall(lo, hi, pk, iv, col, fillCol, name, sty, x1, x2, xl) =>
     if not na(pk)
         array.push(L, line.new(x1, pk, x2, pk, extend=extend.both, color=col, width=2, style=sty))
         txt = name + (na(iv) ? "" : "  " + str.tostring(iv, "#.#") + "%")
@@ -198,7 +201,7 @@ drawWall(lo, hi, pk, iv, col, name, sty, x1, x2, xl) =>
             e2 = line.new(x1, math.max(lo, hi), x2, math.max(lo, hi), extend=extend.both, color=color.new(col, 100))
             array.push(L, e1)
             array.push(L, e2)
-            array.push(F, linefill.new(e1, e2, color.new(col, 90)))
+            array.push(F, linefill.new(e1, e2, fillCol))
 
 if barstate.islast
     a  = str.split(lv, ",")
@@ -206,11 +209,11 @@ if barstate.islast
     x2 = bar_index
     xl = bar_index + labOff
     clearAll()
-    drawWall(num(a, 0), num(a, 1), num(a, 2), num(a, 3), upCol, "Upper IV wall", line.style_solid, x1, x2, xl)
-    drawWall(num(a, 4), num(a, 5), num(a, 6), num(a, 7), loCol, "Lower IV wall", line.style_solid, x1, x2, xl)
+    drawWall(num(a, 0), num(a, 1), num(a, 2), num(a, 3), upCol, upFill, "Upper IV wall", line.style_solid, x1, x2, xl)
+    drawWall(num(a, 4), num(a, 5), num(a, 6), num(a, 7), loCol, loFill, "Lower IV wall", line.style_solid, x1, x2, xl)
     if showSpk
-        drawWall(num(a, 8),  num(a, 9),  num(a, 10), num(a, 11), spkCol, "Upper IV spike", line.style_dotted, x1, x2, xl)
-        drawWall(num(a, 12), num(a, 13), num(a, 14), num(a, 15), spkCol, "Lower IV spike", line.style_dotted, x1, x2, xl)
+        drawWall(num(a, 8),  num(a, 9),  num(a, 10), num(a, 11), spkCol, spkFill, "Upper IV spike", line.style_dotted, x1, x2, xl)
+        drawWall(num(a, 12), num(a, 13), num(a, 14), num(a, 15), spkCol, spkFill, "Lower IV spike", line.style_dotted, x1, x2, xl)
     sp = num(a, 16)
     if not na(sp)
         array.push(L, line.new(x1, sp, x2, sp, extend=extend.both, color=spCol, style=line.style_dashed))
@@ -248,6 +251,9 @@ upCol    = input.color(color.red,    "Upper IV wall (floor)")
 loCol    = input.color(color.green,  "Lower IV wall (floor)")
 spkCol   = input.color(color.orange, "IV spikes (demand)")
 spCol    = input.color(color.gray,   "Spot")
+upFill   = input.color(color.new(color.red, 72),    "Upper wall shade")
+loFill   = input.color(color.new(color.green, 72),  "Lower wall shade")
+spkFill  = input.color(color.new(color.orange, 78), "Spike shade")
 showSpk  = input.bool(true, "Show IV spikes")
 shade    = input.bool(true, "Shade zones")
 showMiss = input.bool(true, "Note when ticker has no levels")
@@ -281,7 +287,7 @@ clearAll() =>
         linefill.delete(x)
     array.clear(F)
 
-drawWall(lo, hi, pk, iv, col, name, sty, x1, x2, xl) =>
+drawWall(lo, hi, pk, iv, col, fillCol, name, sty, x1, x2, xl) =>
     if not na(pk)
         array.push(L, line.new(x1, pk, x2, pk, extend=extend.both, color=col, width=2, style=sty))
         txt = name + (na(iv) ? "" : "  " + str.tostring(iv, "#.#") + "%")
@@ -291,7 +297,7 @@ drawWall(lo, hi, pk, iv, col, name, sty, x1, x2, xl) =>
             e2 = line.new(x1, math.max(lo, hi), x2, math.max(lo, hi), extend=extend.both, color=color.new(col, 100))
             array.push(L, e1)
             array.push(L, e2)
-            array.push(F, linefill.new(e1, e2, color.new(col, 90)))
+            array.push(F, linefill.new(e1, e2, fillCol))
 
 if barstate.islast
     csv = levelsFor(syminfo.ticker)
@@ -304,11 +310,11 @@ if barstate.islast
         x1 = bar_index - 1
         x2 = bar_index
         xl = bar_index + labOff
-        drawWall(num(a, 0), num(a, 1), num(a, 2), num(a, 3), upCol, "Upper IV wall", line.style_solid, x1, x2, xl)
-        drawWall(num(a, 4), num(a, 5), num(a, 6), num(a, 7), loCol, "Lower IV wall", line.style_solid, x1, x2, xl)
+        drawWall(num(a, 0), num(a, 1), num(a, 2), num(a, 3), upCol, upFill, "Upper IV wall", line.style_solid, x1, x2, xl)
+        drawWall(num(a, 4), num(a, 5), num(a, 6), num(a, 7), loCol, loFill, "Lower IV wall", line.style_solid, x1, x2, xl)
         if showSpk
-            drawWall(num(a, 8),  num(a, 9),  num(a, 10), num(a, 11), spkCol, "Upper IV spike", line.style_dotted, x1, x2, xl)
-            drawWall(num(a, 12), num(a, 13), num(a, 14), num(a, 15), spkCol, "Lower IV spike", line.style_dotted, x1, x2, xl)
+            drawWall(num(a, 8),  num(a, 9),  num(a, 10), num(a, 11), spkCol, spkFill, "Upper IV spike", line.style_dotted, x1, x2, xl)
+            drawWall(num(a, 12), num(a, 13), num(a, 14), num(a, 15), spkCol, spkFill, "Lower IV spike", line.style_dotted, x1, x2, xl)
         sp = num(a, 16)
         if not na(sp)
             array.push(L, line.new(x1, sp, x2, sp, extend=extend.both, color=spCol, style=line.style_dashed))

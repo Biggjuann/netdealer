@@ -101,6 +101,10 @@ def test_levels_csv_and_pine():
     pine = pine_script(csv, "NQ 2026-12-11")
     assert "//@version=5" in pine and csv in pine and "IV wall" in pine
     assert "IV spike" in pine and "max_linefills_count" not in pine
+    # shaded zones are editable color inputs (not a hardcoded fill)
+    for inp in ("Upper wall shade", "Lower wall shade", "Spike shade"):
+        assert inp in pine, f"missing fill input: {inp}"
+    assert "color.new(col, 90)" not in pine
     print(f"ok  csv='{csv}' baked into Pine ({len(pine)} chars)")
 
 
