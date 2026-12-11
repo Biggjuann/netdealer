@@ -586,13 +586,14 @@
       <button id="ivlvlBtn" class="go">Run levels</button>
       <label class="scanopt">Expiry <input type="date" id="ivlvlExp"></label>
       <label class="scanopt">Tickers <input type="text" id="ivlvlTk" placeholder="blank = top-10 mega caps" style="width:210px;text-transform:uppercase"></label>
-      <button id="ivlvlPine" class="gear" style="text-transform:none;letter-spacing:0;font-size:11px" title="Paste once into TradingView's Pine Editor, then set each chart's levels from its row">📈 Copy indicator</button>
+      <button id="ivlvlPine" class="gear" style="text-transform:none;letter-spacing:0;font-size:11px" title="Paste once into TradingView's Pine Editor → Add to chart. It auto-draws whichever ticker the chart is on.">📈 Copy indicator (all tickers)</button>
+      <button id="ivlvlBulk" class="gear" style="text-transform:none;letter-spacing:0;font-size:11px" title="Copy just the levels blob, to paste into the indicator's 'IV-wall levels (all tickers)' setting when refreshing">📋 Copy all levels</button>
       <span id="ivlvlCopyMsg" style="color:var(--green);font-size:12px"></span>
-      <div class="sum" id="ivlvlSum">Pulls <b>IV walls + spikes</b> for one expiry across the <b>top-10 market-cap</b> tickers (or your own comma list). Paste the indicator <b>once</b> in TradingView, then paste each ticker's <b>levels</b> onto its chart’s indicator settings.</div>
+      <div class="sum" id="ivlvlSum">Pulls <b>IV walls + spikes</b> for one expiry across <b>SPY, QQQ, NQ, ES + the top-10 market caps</b> (or your own comma list). Paste the indicator <b>once</b> — it auto-detects each chart's ticker and draws the matching walls.</div>
     </div>
     <div class="panel">
       <h3>IV levels by ticker <span style="color:var(--dim);text-transform:none;letter-spacing:0">— each ticker uses its nearest expiry on/after the date (≈ = not exact)</span></h3>
-      <p class="hint">Each cell shows the <b>peak strike</b> and its <b>zone</b>. <span style="color:var(--blue)">Walls</span> are IV floors (supply / magnets); <span style="color:var(--amber,#f0a93b)">spikes</span> are IV highs (demand). Click <b>Copy</b> (or the row) to grab that ticker's 17-field levels CSV, then on TradingView open the indicator → <b>IV-wall levels</b> setting → paste. <b>Not financial advice.</b></p>
+      <p class="hint">Each cell shows the <b>peak strike</b> and its <b>zone</b>. <span style="color:var(--blue)">Walls</span> are IV floors (supply / magnets); <span style="color:var(--amber,#f0a93b)">spikes</span> are IV highs (demand). <b>One-time setup:</b> click <b>Copy indicator</b> → TradingView <b>Pine Editor</b> → paste → <b>Add to chart</b>; it auto-draws whichever symbol you pull up. <b>To refresh</b> later, click <b>Copy all levels</b> and paste into the indicator's <b>IV-wall levels (all tickers)</b> setting. The per-row <b>Copy</b> grabs just that one ticker's segment. <b>Not financial advice.</b></p>
       <div style="overflow-x:auto">
         <table class="scan" id="ivlvlTable">
           <thead><tr>
@@ -1949,7 +1950,7 @@ $("ivCopyLevels").addEventListener("click",()=>ivCopy("ivLevels","levels copied 
 $("ivCopyPine").addEventListener("click",()=>ivCopy("ivPine","indicator copied ✓"));
 
 // ---- IV Levels batch tab ----
-let IVLVL_INIT=false;
+let IVLVL_INIT=false, IVLVL_BULK="";
 function ivlvlFlash(m){ $("ivlvlCopyMsg").textContent=m; setTimeout(()=>{ if($("ivlvlCopyMsg").textContent===m) $("ivlvlCopyMsg").textContent=""; },1800); }
 function ivlvlCopy(text,m){
   if(!text){ ivlvlFlash("run a query first"); return; }
@@ -1980,6 +1981,7 @@ async function runIvLevels(){
     const d=await r.json();
     if(d.error){ $("ivlvlBody").innerHTML=`<tr><td colspan="8" style="color:var(--amber)">${d.error}</td></tr>`; return; }
     $("ivlvlPineSrc").value=d.pine||"";
+    IVLVL_BULK=d.bulk||"";
     const res=d.results||[];
     $("ivlvlBody").innerHTML = res.map(x=>{
       if(x.error){
@@ -1987,9 +1989,10 @@ async function runIvLevels(){
       }
       const exTag = x.exact ? "" : ` <span style="color:var(--amber)" title="requested ${x.requested_expiry}">≈</span>`;
       const hasLv = !!x.levels_csv && /\d/.test(x.levels_csv);
-      const copyBtn = hasLv ? `<button class="mini" data-csv="${x.levels_csv}">Copy</button>` : '<span style="color:var(--dim)">none</span>';
+      const seg = hasLv ? x.ticker+":"+x.levels_csv : "";
+      const copyBtn = hasLv ? `<button class="mini" data-csv="${seg}">Copy</button>` : '<span style="color:var(--dim)">none</span>';
       const der = x.derived_from ? ` <span style="color:var(--dim);font-size:10px">·${x.derived_from}</span>` : "";
-      return `<tr${hasLv?` data-csv="${x.levels_csv}" style="cursor:pointer"`:` style="cursor:default"`}>`
+      return `<tr${hasLv?` data-csv="${seg}" style="cursor:pointer"`:` style="cursor:default"`}>`
         +`<td class="l"><b>${x.ticker}</b>${der}</td>`
         +`<td>${x.used_expiry.slice(5)}${exTag}</td>`
         +`<td class="mono">${x.spot!=null?fmtStrike(x.spot):"—"}</td>`
@@ -1997,14 +2000,15 @@ async function runIvLevels(){
         +`<td>${ivlvlCell(x.upper_spike)}</td><td>${ivlvlCell(x.lower_spike)}</td>`
         +`<td>${copyBtn}</td></tr>`;
     }).join("") || `<tr><td colspan="8" style="color:var(--dim)">No results.</td></tr>`;
-    $("ivlvlSum").innerHTML=`<b>${d.count}</b>/${res.length} tickers with IV walls at <b>${exp}</b>. Paste the <b>indicator</b> once, then <b>Copy</b> a row's levels into that chart's <b>IV-wall levels</b> setting on TradingView.`;
+    $("ivlvlSum").innerHTML=`<b>${d.count}</b>/${res.length} tickers with IV walls at <b>${exp}</b>. <b>Copy indicator</b> once → it auto-draws the chart's ticker. Refresh later with <b>Copy all levels</b>.`;
   }catch(e){ $("ivlvlBody").innerHTML=`<tr><td colspan="8" style="color:var(--amber)">Batch failed: ${e}</td></tr>`; }
   finally{ btn.disabled=false; btn.textContent=prev; }
 }
 $("ivlvlBtn").addEventListener("click",runIvLevels);
 $("ivlvlExp").addEventListener("keydown",e=>{ if(e.key==="Enter") runIvLevels(); });
 $("ivlvlTk").addEventListener("keydown",e=>{ if(e.key==="Enter") runIvLevels(); });
-$("ivlvlPine").addEventListener("click",()=>ivlvlCopy($("ivlvlPineSrc").value,"indicator copied ✓"));
+$("ivlvlPine").addEventListener("click",()=>ivlvlCopy($("ivlvlPineSrc").value,"indicator copied ✓ — paste in Pine Editor"));
+$("ivlvlBulk").addEventListener("click",()=>ivlvlCopy(IVLVL_BULK,"all levels copied ✓ — paste in indicator settings"));
 $("ivlvlBody").addEventListener("click",e=>{
   const b=e.target.closest("button[data-csv]"); if(b){ e.stopPropagation(); ivlvlCopy(b.getAttribute("data-csv"),"levels copied ✓ — paste in TradingView"); return; }
   const tr=e.target.closest("tr[data-csv]"); if(tr){ ivlvlCopy(tr.getAttribute("data-csv"),"levels copied ✓ — paste in TradingView"); }

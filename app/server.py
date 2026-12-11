@@ -21,7 +21,7 @@ import datetime as dt
 
 from app.config import settings
 from app.credit_spreads import evaluate_ticker, session_flags
-from app.iv_walls import detect_iv_walls, levels_csv, pine_script
+from app.iv_walls import bulk_levels, detect_iv_walls, levels_csv, pine_multi_script, pine_script
 from app.market_calendar import sessions_to_expiry
 from app.net_dealer import compute, max_pain_volume, peak_volume_strike, setup_confidence
 from app.providers.factory import build_provider
@@ -219,9 +219,9 @@ def iv_walls_batch(expiry: str = Query(..., min_length=8),
     indicator to paste once; set each chart's levels from its row.
     """
     from concurrent.futures import ThreadPoolExecutor
-    from app.universe import MEGACAP10
+    from app.universe import IVLEVELS_DEFAULT
 
-    syms = [t.strip().upper() for t in tickers.split(",") if t.strip()] or MEGACAP10
+    syms = [t.strip().upper() for t in tickers.split(",") if t.strip()] or IVLEVELS_DEFAULT
     syms = syms[:25]
 
     def work(sym):
@@ -248,12 +248,13 @@ def iv_walls_batch(expiry: str = Query(..., min_length=8),
     with ThreadPoolExecutor(max_workers=4) as ex:
         results = list(ex.map(work, syms))
 
-    blank = levels_csv({})  # all-empty 17-field CSV -> generic paste-once script
+    bulk = bulk_levels(results)  # TICKER:csv;... for every ticker that has levels
     return JSONResponse({
         "expiry": expiry, "mode": "live" if settings.live else "mock",
         "count": sum(1 for r in results if not r.get("error")),
         "results": results,
-        "pine": pine_script(blank, "set levels per ticker in settings"),
+        "bulk": bulk,
+        "pine": pine_multi_script(bulk, f"all tickers · {expiry}"),
     })
 
 

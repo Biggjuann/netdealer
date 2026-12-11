@@ -220,3 +220,102 @@ if barstate.islast
 def pine_script(csv: str, label: str = "") -> str:
     """Full Pine v5 indicator source with the levels baked into the input default."""
     return _PINE.replace("{csv}", csv).replace("{label}", label)
+
+
+def bulk_levels(results) -> str:
+    """Pack many tickers' levels into one blob the multi-ticker Pine parses:
+    ``TICKER:17csv;TICKER:17csv;...`` — only tickers that actually have levels."""
+    segs = []
+    for r in results:
+        if r.get("error"):
+            continue
+        csv = r.get("levels_csv") or ""
+        if any(ch.isdigit() for ch in csv):
+            segs.append(f"{r['ticker']}:{csv}")
+    return ";".join(segs)
+
+
+# Multi-ticker Pine v5 indicator: one blob holds every ticker's levels, and the
+# indicator auto-selects the chart's own ticker via `syminfo.ticker`. Paste it
+# once; add it to any chart and it draws that symbol's walls. To refresh, paste a
+# new blob into the "IV-wall levels (all tickers)" setting.
+_PINE_MULTI = '''//@version=5
+indicator("Net Dealer IV Walls", "IV Walls", overlay=true, max_lines_count=60, max_labels_count=20)
+// Multi-ticker levels from the Net Dealer app ({label}).
+// Format: TICKER:17-field-csv;TICKER:17-field-csv;...  Auto-picks the chart ticker.
+blob     = input.string("{bulk}", "IV-wall levels (all tickers)")
+upCol    = input.color(color.red,    "Upper IV wall (floor)")
+loCol    = input.color(color.green,  "Lower IV wall (floor)")
+spkCol   = input.color(color.orange, "IV spikes (demand)")
+spCol    = input.color(color.gray,   "Spot")
+showSpk  = input.bool(true, "Show IV spikes")
+shade    = input.bool(true, "Shade zones")
+showMiss = input.bool(true, "Note when ticker has no levels")
+labOff   = input.int(10, "Label offset (bars)", minval=0)
+
+num(arr, i) =>
+    i < array.size(arr) ? str.tonumber(array.get(arr, i)) : na
+
+levelsFor(tk) =>
+    out = ""
+    for s in str.split(blob, ";")
+        kv = str.split(s, ":")
+        if array.size(kv) == 2 and out == ""
+            sym = array.get(kv, 0)
+            if tk == sym or str.startswith(tk, sym)
+                out := array.get(kv, 1)
+    out
+
+var line[]     L = array.new_line()
+var label[]    B = array.new_label()
+var linefill[] F = array.new_linefill()
+
+clearAll() =>
+    for x in L
+        line.delete(x)
+    array.clear(L)
+    for x in B
+        label.delete(x)
+    array.clear(B)
+    for x in F
+        linefill.delete(x)
+    array.clear(F)
+
+drawWall(lo, hi, pk, iv, col, name, sty, x1, x2, xl) =>
+    if not na(pk)
+        array.push(L, line.new(x1, pk, x2, pk, extend=extend.both, color=col, width=2, style=sty))
+        txt = name + (na(iv) ? "" : "  " + str.tostring(iv, "#.#") + "%")
+        array.push(B, label.new(xl, pk, txt, style=label.style_label_left, color=color.new(col, 80), textcolor=col, size=size.small))
+        if shade and not na(lo) and not na(hi) and lo != hi
+            e1 = line.new(x1, math.min(lo, hi), x2, math.min(lo, hi), extend=extend.both, color=color.new(col, 100))
+            e2 = line.new(x1, math.max(lo, hi), x2, math.max(lo, hi), extend=extend.both, color=color.new(col, 100))
+            array.push(L, e1)
+            array.push(L, e2)
+            array.push(F, linefill.new(e1, e2, color.new(col, 90)))
+
+if barstate.islast
+    csv = levelsFor(syminfo.ticker)
+    clearAll()
+    if csv == ""
+        if showMiss
+            array.push(B, label.new(bar_index, close, "IV Walls: no levels for " + syminfo.ticker, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.gray, size=size.small))
+    else
+        a  = str.split(csv, ",")
+        x1 = bar_index - 1
+        x2 = bar_index
+        xl = bar_index + labOff
+        drawWall(num(a, 0), num(a, 1), num(a, 2), num(a, 3), upCol, "Upper IV wall", line.style_solid, x1, x2, xl)
+        drawWall(num(a, 4), num(a, 5), num(a, 6), num(a, 7), loCol, "Lower IV wall", line.style_solid, x1, x2, xl)
+        if showSpk
+            drawWall(num(a, 8),  num(a, 9),  num(a, 10), num(a, 11), spkCol, "Upper IV spike", line.style_dotted, x1, x2, xl)
+            drawWall(num(a, 12), num(a, 13), num(a, 14), num(a, 15), spkCol, "Lower IV spike", line.style_dotted, x1, x2, xl)
+        sp = num(a, 16)
+        if not na(sp)
+            array.push(L, line.new(x1, sp, x2, sp, extend=extend.both, color=spCol, style=line.style_dashed))
+'''
+
+
+def pine_multi_script(bulk: str, label: str = "") -> str:
+    """Multi-ticker Pine source: the blob of all tickers' levels is baked into the
+    input default; the indicator draws whichever ticker the chart is showing."""
+    return _PINE_MULTI.replace("{bulk}", bulk).replace("{label}", label)

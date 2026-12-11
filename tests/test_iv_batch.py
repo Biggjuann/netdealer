@@ -33,17 +33,18 @@ def test_resolve_expiry_past_the_end():
     print("ok  falls back to latest / handles empty")
 
 
-def test_batch_default_is_top10():
+def test_batch_default_includes_indices_and_futures():
     r = client.get("/api/iv-walls-batch?expiry=2026-12-18")
     assert r.status_code == 200
     d = r.json()
-    assert len(d["results"]) == 10
-    assert d["results"][0]["ticker"] == "NVDA"
-    assert "//@version=5" in d["pine"]
-    print(f"ok  default batch returns top-10 ({d['count']} with walls)")
+    syms = [x["ticker"] for x in d["results"]]
+    assert syms[:4] == ["SPY", "QQQ", "NQ", "ES"]
+    assert {"NVDA", "AAPL", "MSFT"} <= set(syms)
+    assert len(syms) == 14
+    print(f"ok  default batch = SPY/QQQ/NQ/ES + top-10 ({d['count']} with walls)")
 
 
-def test_batch_custom_tickers_shape():
+def test_batch_multi_ticker_indicator_and_bulk():
     r = client.get("/api/iv-walls-batch?expiry=2026-12-18&tickers=AAPL,MSFT")
     d = r.json()
     syms = [x["ticker"] for x in d["results"]]
@@ -51,7 +52,14 @@ def test_batch_custom_tickers_shape():
     for x in d["results"]:
         assert "error" in x or len(x["levels_csv"].split(",")) == 17
         assert "used_expiry" in x and "exact" in x
-    print("ok  custom ticker list → 17-field CSV per row")
+    # auto-select indicator + a bulk blob keyed by ticker
+    assert "syminfo.ticker" in d["pine"] and "//@version=5" in d["pine"]
+    assert "AAPL:" in d["bulk"] and ";" in d["bulk"]
+    # every blob segment is TICKER:17-field-csv
+    for seg in d["bulk"].split(";"):
+        sym, _, csv = seg.partition(":")
+        assert sym and len(csv.split(",")) == 17
+    print(f"ok  multi-ticker indicator + bulk blob: {d['bulk'][:40]}…")
 
 
 def main():
