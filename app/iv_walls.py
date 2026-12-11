@@ -106,26 +106,30 @@ def levels_csv(walls: dict) -> str:
 # of the `lv` input (CSV), so the script is self-contained — paste it once; to
 # refresh, paste a new CSV into the indicator's "IV-wall levels" setting.
 _PINE = '''//@version=5
-indicator("Net Dealer IV Walls", "IV Walls", overlay=true, max_lines_count=20, max_boxes_count=10, max_labels_count=10)
+indicator("Net Dealer IV Walls", "IV Walls", overlay=true, max_lines_count=30, max_labels_count=10, max_linefills_count=10)
 // Levels from the Net Dealer app ({label}).
 // CSV = upLo,upHi,upPeak,upIV,loLo,loHi,loPeak,loIV,spot   (blank field = none)
-lv      = input.string("{csv}", "IV-wall levels")
-extBars = input.int(40, "Extend right (bars)", minval=0)
-upCol   = input.color(color.red,   "Upper wall")
-loCol   = input.color(color.green, "Lower wall")
-spCol   = input.color(color.gray,  "Spot")
-shade   = input.bool(true, "Shade zones")
+lv     = input.string("{csv}", "IV-wall levels")
+upCol  = input.color(color.red,   "Upper wall")
+loCol  = input.color(color.green, "Lower wall")
+spCol  = input.color(color.gray,  "Spot")
+shade  = input.bool(true, "Shade zones")
+labOff = input.int(10, "Label offset (bars)", minval=0)
 
 num(arr, i) =>
     i < array.size(arr) ? str.tonumber(array.get(arr, i)) : na
 
-var line  pkU = na
-var line  pkL = na
-var line  spL = na
-var box   bxU = na
-var box   bxL = na
-var label lbU = na
-var label lbL = na
+var line     pkU  = na
+var line     eULo = na
+var line     eUHi = na
+var linefill fU   = na
+var label    lbU  = na
+var line     pkL  = na
+var line     eLLo = na
+var line     eLHi = na
+var linefill fL   = na
+var label    lbL  = na
+var line     spL  = na
 
 if barstate.islast
     a   = str.split(lv, ",")
@@ -138,27 +142,36 @@ if barstate.islast
     lPk = num(a, 6)
     lIv = num(a, 7)
     sp  = num(a, 8)
-    x1  = bar_index
-    x2  = bar_index + extBars
+    x1  = bar_index - 1
+    x2  = bar_index
+    xl  = bar_index + labOff
     line.delete(pkU)
-    line.delete(pkL)
-    line.delete(spL)
-    box.delete(bxU)
-    box.delete(bxL)
+    line.delete(eULo)
+    line.delete(eUHi)
+    linefill.delete(fU)
     label.delete(lbU)
+    line.delete(pkL)
+    line.delete(eLLo)
+    line.delete(eLHi)
+    linefill.delete(fL)
     label.delete(lbL)
+    line.delete(spL)
     if not na(uPk)
-        pkU := line.new(x1, uPk, x2, uPk, color=upCol, width=2)
-        lbU := label.new(x2, uPk, "Upper IV wall" + (na(uIv) ? "" : "  " + str.tostring(uIv, "#.#") + "%"), style=label.style_label_left, color=color.new(upCol, 80), textcolor=upCol, size=size.small)
+        pkU := line.new(x1, uPk, x2, uPk, extend=extend.both, color=upCol, width=2)
+        lbU := label.new(xl, uPk, "Upper IV wall" + (na(uIv) ? "" : "  " + str.tostring(uIv, "#.#") + "%"), style=label.style_label_left, color=color.new(upCol, 80), textcolor=upCol, size=size.small)
         if shade and not na(uLo) and not na(uHi) and uLo != uHi
-            bxU := box.new(x1, math.max(uLo, uHi), x2, math.min(uLo, uHi), border_color=color.new(upCol, 100), bgcolor=color.new(upCol, 90))
+            eULo := line.new(x1, math.min(uLo, uHi), x2, math.min(uLo, uHi), extend=extend.both, color=color.new(upCol, 100))
+            eUHi := line.new(x1, math.max(uLo, uHi), x2, math.max(uLo, uHi), extend=extend.both, color=color.new(upCol, 100))
+            fU   := linefill.new(eULo, eUHi, color.new(upCol, 90))
     if not na(lPk)
-        pkL := line.new(x1, lPk, x2, lPk, color=loCol, width=2)
-        lbL := label.new(x2, lPk, "Lower IV wall" + (na(lIv) ? "" : "  " + str.tostring(lIv, "#.#") + "%"), style=label.style_label_left, color=color.new(loCol, 80), textcolor=loCol, size=size.small)
+        pkL := line.new(x1, lPk, x2, lPk, extend=extend.both, color=loCol, width=2)
+        lbL := label.new(xl, lPk, "Lower IV wall" + (na(lIv) ? "" : "  " + str.tostring(lIv, "#.#") + "%"), style=label.style_label_left, color=color.new(loCol, 80), textcolor=loCol, size=size.small)
         if shade and not na(lLo) and not na(lHi) and lLo != lHi
-            bxL := box.new(x1, math.max(lLo, lHi), x2, math.min(lLo, lHi), border_color=color.new(loCol, 100), bgcolor=color.new(loCol, 90))
+            eLLo := line.new(x1, math.min(lLo, lHi), x2, math.min(lLo, lHi), extend=extend.both, color=color.new(loCol, 100))
+            eLHi := line.new(x1, math.max(lLo, lHi), x2, math.max(lLo, lHi), extend=extend.both, color=color.new(loCol, 100))
+            fL   := linefill.new(eLLo, eLHi, color.new(loCol, 90))
     if not na(sp)
-        spL := line.new(x1, sp, x2, sp, color=spCol, style=line.style_dashed)
+        spL := line.new(x1, sp, x2, sp, extend=extend.both, color=spCol, style=line.style_dashed)
 '''
 
 
