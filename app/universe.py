@@ -87,6 +87,14 @@ FUTURES = ["ES", "NQ"]
 UNIVERSE = FUTURES + UNIVERSE
 
 
+# Top-10 US companies by market cap (mega caps), for the IV-Levels batch tab.
+# Edit to taste — order is the display order. BRK.B uses dotted-class notation.
+MEGACAP10 = [
+    "NVDA", "AAPL", "MSFT", "GOOGL", "AMZN",
+    "META", "AVGO", "TSLA", "BRK.B", "LLY",
+]
+
+
 # Curated ~50 highly-liquid, actively-optioned names for the fast synchronous
 # scanner (mega-caps + the most active single-names + the big index/sector ETFs).
 # ETFs are included deliberately — they are the deepest weekly-options markets —
