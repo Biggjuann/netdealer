@@ -94,6 +94,10 @@ MEGACAP10 = [
     "META", "AVGO", "TSLA", "BRK.B", "LLY",
 ]
 
+# Default ticker set for the IV-Levels batch tab: the index ETFs + their derived
+# futures (SPY/ES, QQQ/NQ) first, then the mega caps.
+IVLEVELS_DEFAULT = ["SPY", "QQQ", "NQ", "ES"] + MEGACAP10
+
 
 # Curated ~50 highly-liquid, actively-optioned names for the fast synchronous
 # scanner (mega-caps + the most active single-names + the big index/sector ETFs).
