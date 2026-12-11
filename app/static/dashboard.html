@@ -599,7 +599,7 @@
 <div class="modal" id="ivModal">
   <div class="card" style="max-width:640px">
     <h4>IV Walls → TradingView <span id="ivModalTk" style="font-weight:400;color:var(--muted);font-size:12px"></span></h4>
-    <p class="hint" style="margin:4px 0 10px">An <b>IV wall</b> is a strike where implied vol dips to a local low — a valley (<b>IV floor</b>) in the smile, marking concentrated supply / a price magnet. The most prominent valley below spot is the <b>lower</b> wall, above spot the <b>upper</b> wall.</p>
+    <p class="hint" style="margin:4px 0 10px">An <b>IV wall</b> is a strike where implied vol dips to a local low — a valley (<span style="color:var(--blue)"><b>IV floor</b></span>) in the smile, marking concentrated supply / a price magnet (lower wall below spot, upper wall above). An <span style="color:var(--amber,#f0a93b)"><b>IV spike</b></span> is the opposite — a local IV high (net demand / hedging) that tends to repel price. Both layers plot in TradingView; toggle spikes with “Show IV spikes”.</p>
     <div id="ivWallsOut" style="margin-bottom:12px"></div>
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
       <b style="font-size:12px">Levels (CSV)</b>
@@ -1879,11 +1879,15 @@ async function boot(){ await loadConfig(); _lastTicker = currentTicker(); await 
 
 // ---- IV Walls → TradingView ----
 function ivCopy(id, msg){ const el=$(id); el.select(); navigator.clipboard.writeText(el.value).then(()=>{ $("ivCopyMsg").textContent=msg; setTimeout(()=>$("ivCopyMsg").textContent="",1800); }).catch(()=>{}); }
-function ivWallCard(w, side){
-  if(!w) return `<div class="lvl"><div class="k">${side} IV wall</div><div class="v mono" style="font-size:16px">—</div><div class="d">none detected</div></div>`;
-  return `<div class="lvl"><div class="k">${side} IV wall · <span style="color:var(--blue)">IV floor</span></div>`
+function ivWallCard(w, side, kind){
+  const isSpike = kind==="spike";
+  const col = isSpike ? "var(--amber,#f0a93b)" : "var(--blue)";
+  const tag = isSpike ? "IV spike" : "IV floor";
+  const title = isSpike ? `${side} IV spike` : `${side} IV wall`;
+  if(!w) return `<div class="lvl"><div class="k">${title}</div><div class="v mono" style="font-size:16px">—</div><div class="d">none detected</div></div>`;
+  return `<div class="lvl" style="border-left:3px solid ${col}"><div class="k">${title} · <span style="color:${col}">${tag}</span></div>`
     + `<div class="v mono" style="font-size:19px">${fmtStrike(w.peak)}</div>`
-    + `<div class="d">zone ${fmtStrike(w.low)}–${fmtStrike(w.high)} · IV ${(w.peak_iv*100).toFixed(1)}% · ${(w.strength*100).toFixed(1)}pt dip</div></div>`;
+    + `<div class="d">zone ${fmtStrike(w.low)}–${fmtStrike(w.high)} · IV ${(w.peak_iv*100).toFixed(1)}% · ${(w.strength*100).toFixed(1)}pt ${isSpike?"spike":"dip"}</div></div>`;
 }
 async function openIvWalls(){
   const t=currentTicker(), e=$("expirySel").value;
@@ -1895,9 +1899,14 @@ async function openIvWalls(){
     const d=await r.json();
     if(d.error){ $("ivWallsOut").textContent=d.error; return; }
     $("ivModalTk").textContent = "· "+d.ticker+" "+d.expiry+(d.derived_from?` (${d.derived_from} × ${Number(d.ratio).toFixed(4)})`:"");
+    const spikeRow = (d.upper_spike||d.lower_spike)
+      ? `<div class="lvlgrid" style="grid-template-columns:1fr 1fr;margin-top:10px">${ivWallCard(d.upper_spike,"Upper","spike")}${ivWallCard(d.lower_spike,"Lower","spike")}</div>` : "";
     $("ivWallsOut").innerHTML = `<div class="lvlgrid" style="grid-template-columns:1fr 1fr">${ivWallCard(d.upper,"Upper")}${ivWallCard(d.lower,"Lower")}</div>`
+      + spikeRow
       + (d.anomalies&&d.anomalies.length>2 ? `<div class="hint" style="margin-top:8px">Other IV floors: `
-          + d.anomalies.slice(0,6).map(b=>`<span style="color:var(--blue)">${fmtStrike(b.peak)}</span>`).join(", ")+`</div>` : "");
+          + d.anomalies.slice(0,6).map(b=>`<span style="color:var(--blue)">${fmtStrike(b.peak)}</span>`).join(", ")+`</div>` : "")
+      + (d.spikes&&d.spikes.length>2 ? `<div class="hint" style="margin-top:4px">Other IV spikes: `
+          + d.spikes.slice(0,6).map(b=>`<span style="color:var(--amber,#f0a93b)">${fmtStrike(b.peak)}</span>`).join(", ")+`</div>` : "");
     $("ivLevels").value = d.levels_csv||""; $("ivPine").value = d.pine||"";
   }catch(err){ $("ivWallsOut").textContent="IV-wall fetch failed: "+err; }
 }

@@ -1,4 +1,4 @@
-"""Unit tests for IV-wall (IV-valley) detection + Pine/levels output."""
+"""Unit tests for IV-wall (floor) + IV-spike detection and Pine/levels output."""
 import os
 import sys
 
@@ -44,9 +44,9 @@ def test_detects_valley_each_side():
     print(f"ok  valleys detected: lower @{w['lower']['peak']} / upper @{w['upper']['peak']}")
 
 
-def test_spike_is_not_a_wall():
-    # a high-IV SPIKE (local max) must never be reported as a wall — walls are
-    # valleys (local minima), so the spike strike itself is never a wall peak.
+def test_spike_is_in_spike_layer_not_floor():
+    # a high-IV SPIKE (local max) belongs to the spike layer, never the floor
+    # (wall) layer — floors are valleys (local minima).
     rows = _skew()
     step = rows[1].strike - rows[0].strike
     tgt = round(26400.0 + 10 * step, 2)
@@ -54,12 +54,29 @@ def test_spike_is_not_a_wall():
         if abs(r.strike - tgt) < step * 0.5:
             r.call_iv += 0.08; r.put_iv += 0.08
     w = detect_iv_walls(rows, 26400.0)
-    peaks = [a["peak"] for a in w["anomalies"]]
+    floor_peaks = [a["peak"] for a in w["anomalies"]]
     for wall in (w["upper"], w["lower"]):
         if wall:
-            peaks.append(wall["peak"])
-    assert tgt not in peaks, "a high-IV spike must not be a wall peak"
-    print("ok  high-IV spike is never a wall peak (walls are valleys)")
+            floor_peaks.append(wall["peak"])
+    assert tgt not in floor_peaks, "a high-IV spike must not be a floor/wall peak"
+    spike_peaks = [s["peak"] for s in w["spikes"]]
+    assert tgt in spike_peaks, "the high-IV spike should be detected in the spike layer"
+    assert w["upper_spike"] is not None and w["upper_spike"]["peak"] == tgt
+    print(f"ok  high-IV spike @{tgt} detected as spike, never a floor wall")
+
+
+def test_floor_and_spike_both_detected():
+    rows = _skew()
+    _dip(rows, -8, 26400.0, 0.06)        # an IV floor below spot
+    step = rows[1].strike - rows[0].strike
+    tgt = round(26400.0 + 8 * step, 2)   # an IV spike above spot
+    for r in rows:
+        if abs(r.strike - tgt) < step * 0.5:
+            r.call_iv += 0.08; r.put_iv += 0.08
+    w = detect_iv_walls(rows, 26400.0)
+    assert w["lower"] is not None and w["lower"]["peak"] < 26400
+    assert w["upper_spike"] is not None and w["upper_spike"]["peak"] == tgt
+    print(f"ok  floor @{w['lower']['peak']} and spike @{w['upper_spike']['peak']} coexist")
 
 
 def test_levels_csv_and_pine():
@@ -67,9 +84,10 @@ def test_levels_csv_and_pine():
     _dip(rows, +4, 26400.0, 0.06)
     w = detect_iv_walls(rows, 26400.0)
     csv = levels_csv(w)
-    assert csv.count(",") == 8 and csv.endswith("26400")
+    assert csv.count(",") == 16 and csv.endswith("26400")   # 17 fields
     pine = pine_script(csv, "NQ 2026-12-11")
     assert "//@version=5" in pine and csv in pine and "IV wall" in pine
+    assert "IV spike" in pine and "max_linefills_count" not in pine
     print(f"ok  csv='{csv}' baked into Pine ({len(pine)} chars)")
 
 
