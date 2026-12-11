@@ -71,10 +71,17 @@ def _prominent(strikes: List[float], ivs: List[float], spot: Optional[float],
         while b + 1 < n and (ivs[b + 1] <= ivs[i] + tol if want_min
                              else ivs[b + 1] >= ivs[i] - tol):
             b += 1
+        # kind reflects the TRUE shape (sharp dip/spike vs broad floor/peak)...
+        true_span = b - a
         if want_min:
-            kind = "dip" if (b - a) <= 2 else "floor"
+            kind = "dip" if true_span <= 2 else "floor"
         else:
-            kind = "spike" if (b - a) <= 2 else "peak"
+            kind = "spike" if true_span <= 2 else "peak"
+        # ...but always widen the drawn zone to the peak strike ± 1 neighbour, so
+        # even a single-strike V shades a 3-strike band (peaks are interior, so
+        # i-1 and i+1 always exist).
+        a = min(a, i - 1)
+        b = max(b, i + 1)
         found.append({
             "low": round(strikes[a], 2), "high": round(strikes[b], 2),
             "peak": round(strikes[i], 2), "peak_iv": round(ivs[i], 4),

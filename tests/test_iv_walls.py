@@ -79,6 +79,19 @@ def test_floor_and_spike_both_detected():
     print(f"ok  floor @{w['lower']['peak']} and spike @{w['upper_spike']['peak']} coexist")
 
 
+def test_single_strike_wall_still_shades():
+    # a sharp single-strike V should still draw a zone (peak +/- 1 strike), so
+    # there is always a shaded band, never a bare line.
+    rows = _skew()
+    _dip(rows, +5, 26400.0, 0.06)   # a deep, narrow one-strike dip above spot
+    w = detect_iv_walls(rows, 26400.0)
+    u = w["upper"]
+    assert u is not None and u["low"] != u["high"], "wall must span >1 strike"
+    assert u["low"] < u["peak"] < u["high"], "zone should bracket the peak strike"
+    assert u["kind"] == "dip", "kind must still report the true (sharp) shape"
+    print(f"ok  single-strike wall shades a band: {u['low']}–{u['high']} (peak {u['peak']}, kind {u['kind']})")
+
+
 def test_levels_csv_and_pine():
     rows = _skew()
     _dip(rows, +4, 26400.0, 0.06)
