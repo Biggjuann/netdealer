@@ -21,6 +21,7 @@ import datetime as dt
 
 from app.config import settings
 from app.credit_spreads import evaluate_ticker, session_flags
+from app.iv_walls import detect_iv_walls, levels_csv, pine_script
 from app.market_calendar import sessions_to_expiry
 from app.net_dealer import compute, max_pain_volume, peak_volume_strike, setup_confidence
 from app.providers.factory import build_provider
@@ -166,6 +167,34 @@ def net_dealer(ticker: str = Query(..., min_length=1),
         if stats:
             payload["adr_percent"] = stats.get("adr_percent")
             payload["max_range_percent"] = stats.get("max_range_percent")
+    return JSONResponse(payload)
+
+
+@app.get("/api/iv-walls")
+def iv_walls(ticker: str = Query(..., min_length=1),
+             expiry: str = Query(..., min_length=8)) -> JSONResponse:
+    """IV-smile kinks (IV walls) for a ticker/expiry, plus a TradingView Pine
+    indicator + paste-ready levels CSV to map the lower/upper walls on a chart."""
+    try:
+        rows, spot = provider.get_chain(ticker, expiry, settings.strike_count)
+    except Exception as exc:  # pragma: no cover - network
+        log.warning("iv-walls %s %s failed: %s", ticker, expiry, exc)
+        return JSONResponse({"error": f"chain fetch failed: {exc}"}, status_code=502)
+    if not rows:
+        return JSONResponse({"error": "no chain"}, status_code=502)
+
+    walls = detect_iv_walls(rows, spot)
+    csv = levels_csv(walls)
+    label = f"{ticker.upper()} {expiry}"
+    payload = {
+        "ticker": ticker.upper(), "expiry": expiry,
+        "mode": "live" if settings.live else "mock",
+        **walls, "levels_csv": csv, "pine": pine_script(csv, label),
+    }
+    info = getattr(provider, "info", lambda _t: None)(ticker)
+    if info:
+        payload["derived_from"] = info["base"]
+        payload["ratio"] = info["ratio"]
     return JSONResponse(payload)
 
 

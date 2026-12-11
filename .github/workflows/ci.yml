@@ -51,6 +51,9 @@ jobs:
       - name: Run derived-ticker tests
         run: python tests/test_derived.py
 
+      - name: Run IV-wall tests
+        run: python tests/test_iv_walls.py
+
       - name: Smoke-test the app boots (mock mode)
         env:
           DATA_MODE: mock
