@@ -198,6 +198,65 @@ def iv_walls(ticker: str = Query(..., min_length=1),
     return JSONResponse(payload)
 
 
+def _resolve_expiry(exps, want: str):
+    """Pick the expiry to use for a ticker: exact match if listed, else the
+    nearest expiry on/after the requested date, else the latest available."""
+    if not exps:
+        return None, False
+    if want in exps:
+        return want, True
+    after = [e for e in exps if e >= want]
+    return (after[0] if after else exps[-1]), False
+
+
+@app.get("/api/iv-walls-batch")
+def iv_walls_batch(expiry: str = Query(..., min_length=8),
+                   tickers: str = Query("", description="comma list; blank = top-10 mega caps")) -> JSONResponse:
+    """IV walls + paste-ready levels for many tickers at one expiry date.
+
+    Each ticker resolves the requested date to its own nearest available expiry.
+    Returns one row per ticker (walls + levels_csv) plus a single generic Pine
+    indicator to paste once; set each chart's levels from its row.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from app.universe import MEGACAP10
+
+    syms = [t.strip().upper() for t in tickers.split(",") if t.strip()] or MEGACAP10
+    syms = syms[:25]
+
+    def work(sym):
+        try:
+            exps = provider.get_expirations(sym)
+            used, exact = _resolve_expiry(exps, expiry)
+            if not used:
+                return {"ticker": sym, "error": "no expiries"}
+            rows, spot = provider.get_chain(sym, used, settings.strike_count)
+            if not rows:
+                return {"ticker": sym, "used_expiry": used, "error": "no chain"}
+            walls = detect_iv_walls(rows, spot)
+            out = {"ticker": sym, "requested_expiry": expiry, "used_expiry": used,
+                   "exact": exact, **walls, "levels_csv": levels_csv(walls)}
+            info = getattr(provider, "info", lambda _t: None)(sym)
+            if info:
+                out["derived_from"] = info["base"]
+                out["ratio"] = info["ratio"]
+            return out
+        except Exception as exc:  # pragma: no cover - network
+            log.warning("iv-walls-batch %s %s failed: %s", sym, expiry, exc)
+            return {"ticker": sym, "error": str(exc)}
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        results = list(ex.map(work, syms))
+
+    blank = levels_csv({})  # all-empty 17-field CSV -> generic paste-once script
+    return JSONResponse({
+        "expiry": expiry, "mode": "live" if settings.live else "mock",
+        "count": sum(1 for r in results if not r.get("error")),
+        "results": results,
+        "pine": pine_script(blank, "set levels per ticker in settings"),
+    })
+
+
 # Same-day / next-session scopes: (expiry slots to fetch, max trading sessions).
 _DTE_MAP = {"0": ([0], 0), "1": ([0, 1], 1)}
 

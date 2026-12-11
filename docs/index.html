@@ -40,6 +40,9 @@
   .ctl label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
   .gear{cursor:pointer;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:var(--muted)}
   .gear:hover{color:var(--teal);border-color:var(--teal)}
+  .mini{cursor:pointer;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:3px 10px;color:var(--teal);font-size:11px;font-weight:600}
+  .mini:hover{border-color:var(--teal)}
+  .scanopt input[type=date],.scanopt input[type=text]{background:var(--panel2);border:1px solid var(--line);border-radius:7px;color:var(--fg,#e7ecf5);padding:5px 8px;font-size:12px}
   main{padding:20px;max-width:1400px;margin:0 auto}
   .hero{display:grid;grid-template-columns:minmax(230px,1fr) 2fr;gap:18px;margin-bottom:18px}
   @media(max-width:860px){.hero{grid-template-columns:1fr}}
@@ -240,6 +243,7 @@
     <button class="tab" id="tabMap" data-view="map">🗺️ Daily Map</button>
     <button class="tab" id="tabSpx" data-view="spx">⚡ 0DTE SPX</button>
     <button class="tab" id="tabWalls" data-view="walls">🧱 Wall Scanner</button>
+    <button class="tab" id="tabIvlvl" data-view="ivlvl">📋 IV Levels</button>
     <button class="tab" id="tabSpreads" data-view="spreads">📐 Credit Spreads</button>
     <button class="tab" id="tabJournal" data-view="journal">📓 Journal</button>
   </div>
@@ -576,6 +580,31 @@
       <div class="skips" id="jEmpty"></div>
     </div>
   </div><!-- /journalView -->
+
+  <div id="ivlvlView" style="display:none">
+    <div class="scanbar">
+      <button id="ivlvlBtn" class="go">Run levels</button>
+      <label class="scanopt">Expiry <input type="date" id="ivlvlExp"></label>
+      <label class="scanopt">Tickers <input type="text" id="ivlvlTk" placeholder="blank = top-10 mega caps" style="width:210px;text-transform:uppercase"></label>
+      <button id="ivlvlPine" class="gear" style="text-transform:none;letter-spacing:0;font-size:11px" title="Paste once into TradingView's Pine Editor, then set each chart's levels from its row">📈 Copy indicator</button>
+      <span id="ivlvlCopyMsg" style="color:var(--green);font-size:12px"></span>
+      <div class="sum" id="ivlvlSum">Pulls <b>IV walls + spikes</b> for one expiry across the <b>top-10 market-cap</b> tickers (or your own comma list). Paste the indicator <b>once</b> in TradingView, then paste each ticker's <b>levels</b> onto its chart’s indicator settings.</div>
+    </div>
+    <div class="panel">
+      <h3>IV levels by ticker <span style="color:var(--dim);text-transform:none;letter-spacing:0">— each ticker uses its nearest expiry on/after the date (≈ = not exact)</span></h3>
+      <p class="hint">Each cell shows the <b>peak strike</b> and its <b>zone</b>. <span style="color:var(--blue)">Walls</span> are IV floors (supply / magnets); <span style="color:var(--amber,#f0a93b)">spikes</span> are IV highs (demand). Click <b>Copy</b> (or the row) to grab that ticker's 17-field levels CSV, then on TradingView open the indicator → <b>IV-wall levels</b> setting → paste. <b>Not financial advice.</b></p>
+      <div style="overflow-x:auto">
+        <table class="scan" id="ivlvlTable">
+          <thead><tr>
+            <th class="l">Ticker</th><th>Exp</th><th>Spot</th>
+            <th>Upper wall</th><th>Lower wall</th><th>Upper spike</th><th>Lower spike</th><th>Levels</th>
+          </tr></thead>
+          <tbody id="ivlvlBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <textarea id="ivlvlPineSrc" style="position:absolute;left:-9999px;top:-9999px" aria-hidden="true"></textarea>
+  </div><!-- /ivlvlView -->
 </main>
 
 <div class="modal" id="modal">
@@ -979,6 +1008,7 @@ function showView(v){
   $("mapView").style.display = v==="map" ? "" : "none";
   $("spxView").style.display = v==="spx" ? "" : "none";
   $("wallsView").style.display = v==="walls" ? "" : "none";
+  $("ivlvlView").style.display = v==="ivlvl" ? "" : "none";
   $("spreadsView").style.display = v==="spreads" ? "" : "none";
   $("journalView").style.display = v==="journal" ? "" : "none";
   $("tabCalc").classList.toggle("active", v==="calc");
@@ -986,12 +1016,14 @@ function showView(v){
   $("tabMap").classList.toggle("active", v==="map");
   $("tabSpx").classList.toggle("active", v==="spx");
   $("tabWalls").classList.toggle("active", v==="walls");
+  $("tabIvlvl").classList.toggle("active", v==="ivlvl");
   $("tabSpreads").classList.toggle("active", v==="spreads");
   $("tabJournal").classList.toggle("active", v==="journal");
   if(v==="scan" && !SCANNED) runScan();
   if(v==="map" && currentTicker() && MAP_TICKER!==currentTicker()) runMap();
   if(v==="spx" && !SPX_LOADED) runSpx();
   if(v==="walls" && !WALLS_LOADED) runWalls();
+  if(v==="ivlvl") initIvLevels();
   if(v==="spreads") initSpreads();
   if(v==="journal") renderJournal();
 }
@@ -1804,6 +1836,7 @@ $("tabScan").addEventListener("click",()=>showView("scan"));
 $("tabMap").addEventListener("click",()=>showView("map"));
 $("tabSpx").addEventListener("click",()=>showView("spx"));
 $("tabWalls").addEventListener("click",()=>showView("walls"));
+$("tabIvlvl").addEventListener("click",()=>showView("ivlvl"));
 $("tabSpreads").addEventListener("click",()=>showView("spreads"));
 $("csBtn").addEventListener("click",runSpreads);
 $("csInPlayOnly").addEventListener("change",()=>{ if(CS_DATA.length) renderSpreads(); });
@@ -1914,6 +1947,68 @@ $("ivWallBtn").addEventListener("click",openIvWalls);
 $("ivClose").addEventListener("click",()=>$("ivModal").classList.remove("on"));
 $("ivCopyLevels").addEventListener("click",()=>ivCopy("ivLevels","levels copied ✓"));
 $("ivCopyPine").addEventListener("click",()=>ivCopy("ivPine","indicator copied ✓"));
+
+// ---- IV Levels batch tab ----
+let IVLVL_INIT=false;
+function ivlvlFlash(m){ $("ivlvlCopyMsg").textContent=m; setTimeout(()=>{ if($("ivlvlCopyMsg").textContent===m) $("ivlvlCopyMsg").textContent=""; },1800); }
+function ivlvlCopy(text,m){
+  if(!text){ ivlvlFlash("run a query first"); return; }
+  const done=()=>ivlvlFlash(m);
+  if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(text).then(done).catch(fallback); } else fallback();
+  function fallback(){ const ta=document.createElement("textarea"); ta.value=text; ta.style.position="fixed"; ta.style.left="-9999px"; document.body.appendChild(ta); ta.select(); try{document.execCommand("copy");}catch(e){} ta.remove(); done(); }
+}
+function ivlvlCell(w){
+  if(!w) return '<span style="color:var(--dim)">—</span>';
+  return `<span class="mono">${fmtStrike(w.peak)}</span><br><span style="color:var(--dim);font-size:10px">${fmtStrike(w.low)}–${fmtStrike(w.high)}</span>`;
+}
+function nextFridayISO(){
+  const d=new Date(); const dow=d.getDay(); let add=(5-dow+7)%7; if(add===0) add=7; d.setDate(d.getDate()+add);
+  return d.toISOString().slice(0,10);
+}
+function initIvLevels(){
+  if(IVLVL_INIT) return; IVLVL_INIT=true;
+  if(!$("ivlvlExp").value) $("ivlvlExp").value=nextFridayISO();
+}
+async function runIvLevels(){
+  const exp=$("ivlvlExp").value;
+  if(!exp){ ivlvlFlash("pick an expiry date"); return; }
+  const tks=$("ivlvlTk").value.trim();
+  const btn=$("ivlvlBtn"); btn.disabled=true; const prev=btn.textContent; btn.textContent="Running…";
+  $("ivlvlBody").innerHTML=`<tr><td colspan="8" style="color:var(--dim)">Pulling chains across tickers…</td></tr>`;
+  try{
+    const r=await fetch(api("/api/iv-walls-batch?expiry="+encodeURIComponent(exp)+(tks?"&tickers="+encodeURIComponent(tks):"")));
+    const d=await r.json();
+    if(d.error){ $("ivlvlBody").innerHTML=`<tr><td colspan="8" style="color:var(--amber)">${d.error}</td></tr>`; return; }
+    $("ivlvlPineSrc").value=d.pine||"";
+    const res=d.results||[];
+    $("ivlvlBody").innerHTML = res.map(x=>{
+      if(x.error){
+        return `<tr><td class="l"><b>${x.ticker}</b></td><td colspan="6" style="color:var(--dim)">${(x.used_expiry?x.used_expiry.slice(5)+" · ":"")}${x.error}</td><td></td></tr>`;
+      }
+      const exTag = x.exact ? "" : ` <span style="color:var(--amber)" title="requested ${x.requested_expiry}">≈</span>`;
+      const hasLv = !!x.levels_csv && /\d/.test(x.levels_csv);
+      const copyBtn = hasLv ? `<button class="mini" data-csv="${x.levels_csv}">Copy</button>` : '<span style="color:var(--dim)">none</span>';
+      const der = x.derived_from ? ` <span style="color:var(--dim);font-size:10px">·${x.derived_from}</span>` : "";
+      return `<tr${hasLv?` data-csv="${x.levels_csv}" style="cursor:pointer"`:` style="cursor:default"`}>`
+        +`<td class="l"><b>${x.ticker}</b>${der}</td>`
+        +`<td>${x.used_expiry.slice(5)}${exTag}</td>`
+        +`<td class="mono">${x.spot!=null?fmtStrike(x.spot):"—"}</td>`
+        +`<td>${ivlvlCell(x.upper)}</td><td>${ivlvlCell(x.lower)}</td>`
+        +`<td>${ivlvlCell(x.upper_spike)}</td><td>${ivlvlCell(x.lower_spike)}</td>`
+        +`<td>${copyBtn}</td></tr>`;
+    }).join("") || `<tr><td colspan="8" style="color:var(--dim)">No results.</td></tr>`;
+    $("ivlvlSum").innerHTML=`<b>${d.count}</b>/${res.length} tickers with IV walls at <b>${exp}</b>. Paste the <b>indicator</b> once, then <b>Copy</b> a row's levels into that chart's <b>IV-wall levels</b> setting on TradingView.`;
+  }catch(e){ $("ivlvlBody").innerHTML=`<tr><td colspan="8" style="color:var(--amber)">Batch failed: ${e}</td></tr>`; }
+  finally{ btn.disabled=false; btn.textContent=prev; }
+}
+$("ivlvlBtn").addEventListener("click",runIvLevels);
+$("ivlvlExp").addEventListener("keydown",e=>{ if(e.key==="Enter") runIvLevels(); });
+$("ivlvlTk").addEventListener("keydown",e=>{ if(e.key==="Enter") runIvLevels(); });
+$("ivlvlPine").addEventListener("click",()=>ivlvlCopy($("ivlvlPineSrc").value,"indicator copied ✓"));
+$("ivlvlBody").addEventListener("click",e=>{
+  const b=e.target.closest("button[data-csv]"); if(b){ e.stopPropagation(); ivlvlCopy(b.getAttribute("data-csv"),"levels copied ✓ — paste in TradingView"); return; }
+  const tr=e.target.closest("tr[data-csv]"); if(tr){ ivlvlCopy(tr.getAttribute("data-csv"),"levels copied ✓ — paste in TradingView"); }
+});
 
 boot();
 </script>
