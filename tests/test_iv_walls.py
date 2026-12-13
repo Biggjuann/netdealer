@@ -92,6 +92,26 @@ def test_single_strike_wall_still_shades():
     print(f"ok  single-strike wall shades a band: {u['low']}–{u['high']} (peak {u['peak']}, kind {u['kind']})")
 
 
+def test_floor_is_lowest_iv_not_biggest_notch():
+    # Regression (live SPY): a sharp one-strike IV notch sitting high in a steep
+    # wing has bigger topographic prominence than the true low-IV floor near the
+    # money. The wall must be the CHEAPEST-vol dip, not the biggest notch.
+    strikes = list(range(700, 751))
+    iv = {}
+    for k in strikes:
+        iv[k] = 0.208 + 0.0005 * (k - 721) ** 2   # U-shaped smile bottoming at 721
+    for k in range(732, 751):
+        iv[k] = 0.30 + 0.012 * (k - 732)          # steep far-OTM wing, ~30%+
+    iv[741] = iv[740] - 0.025                      # sharp one-strike notch in that wing
+    rows = [StrikeRow(strike=float(k), call_iv=iv[k], put_iv=iv[k] + 0.002) for k in strikes]
+    w = detect_iv_walls(rows, 708.0)
+    assert w["upper"] is not None and w["upper"]["peak"] == 721, \
+        f"expected low-IV floor at 721, got {w['upper'] and w['upper']['peak']}"
+    # the high-IV notch is demand, so it belongs to the spike layer
+    assert any(s["peak"] == 741 for s in w["spikes"]) or (w["upper_spike"] and w["upper_spike"]["peak"] >= 732)
+    print(f"ok  floor = cheapest-vol dip @721, not the far notch @741")
+
+
 def test_levels_csv_and_pine():
     rows = _skew()
     _dip(rows, +4, 26400.0, 0.06)
