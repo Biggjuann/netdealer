@@ -89,13 +89,19 @@ def _prominent(strikes: List[float], ivs: List[float], spot: Optional[float],
         })
         i = b + 1
 
-    found.sort(key=lambda f: f["strength"], reverse=True)
+    # Rank by IV LEVEL, not raw prominence: an IV floor is the *cheapest-vol*
+    # dip (lowest IV), a spike the *most-expensive* bump (highest IV). Prominence
+    # only gates what counts as a real local extremum (min_prom above) — ranking
+    # on it alone wrongly favours a sharp one-strike notch sitting high in a steep
+    # wing over the true, lower floor near the money. Prominence breaks ties.
+    if want_min:
+        found.sort(key=lambda f: (f["peak_iv"], -f["strength"]))
+    else:
+        found.sort(key=lambda f: (-f["peak_iv"], -f["strength"]))
     lower = upper = None
     if spot:
-        lowers = [f for f in found if f["peak"] < spot]
-        uppers = [f for f in found if f["peak"] >= spot]
-        lower = lowers[0] if lowers else None
-        upper = uppers[0] if uppers else None
+        lower = next((f for f in found if f["peak"] < spot), None)
+        upper = next((f for f in found if f["peak"] >= spot), None)
     return lower, upper, found
 
 
