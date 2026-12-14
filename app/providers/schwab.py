@@ -257,30 +257,88 @@ class SchwabChainClient:
             return None
 
     def raw_quote(self, symbol: str) -> dict:
-        """Raw Schwab /quotes JSON for a symbol (diagnostic for futures shapes)."""
-        r = self._get(f"{self.base}/marketdata/v1/quotes",
-                      params={"symbols": symbol, "fields": "quote,reference"})
-        out = {"symbol": symbol, "status": r.status_code if r else None}
-        try:
-            out["body"] = r.json() if r is not None else None
-        except Exception as exc:  # pragma: no cover
-            out["body"] = f"parse error: {exc}"
+        """Raw Schwab quote JSON across endpoint forms (diagnostic for futures)."""
+        from urllib.parse import quote as _urlquote
+        out = {"symbol": symbol, "parsed": self.quote_last(symbol)}
+        forms = {
+            "query": (f"{self.base}/marketdata/v1/quotes",
+                      {"symbols": symbol, "fields": "quote,reference"}),
+            "path": (f"{self.base}/marketdata/v1/{_urlquote(symbol, safe='')}/quotes", None),
+        }
+        for name, (url, params) in forms.items():
+            r = self._get(url, params=params)
+            d = {"status": r.status_code if r else None}
+            try:
+                d["body"] = r.json() if r is not None else None
+            except Exception as exc:  # pragma: no cover
+                d["body"] = f"parse error: {exc}"
+            out[name] = d
         return out
+
+    _PX_FIELDS = ("lastPrice", "mark", "lastPriceInDouble", "closePrice", "last",
+                  "extendedMarketLastPrice", "regularMarketLastPrice")
+
+    @classmethod
+    def _px_from_quote_body(cls, body: dict, symbol: str) -> Optional[float]:
+        """Pull a last price from a Schwab /quotes body. Continuous futures like
+        '/ES' come back keyed by the front-month contract (e.g. '/ESH26'), so we
+        scan every entry rather than trusting an exact key match."""
+        if not isinstance(body, dict):
+            return None
+        root = (symbol or "").lstrip("/").upper()
+        entries = []
+        # Prefer an exact / root match, then fall back to any futures-ish entry.
+        for key, entry in body.items():
+            if not isinstance(entry, dict):
+                continue
+            k = str(key).lstrip("/").upper()
+            score = 2 if k == root else (1 if k.startswith(root) else 0)
+            entries.append((score, entry))
+        entries.sort(key=lambda t: t[0], reverse=True)
+        for _score, entry in entries:
+            q = entry.get("quote") if isinstance(entry.get("quote"), dict) else entry
+            for f in cls._PX_FIELDS:
+                v = _f(q.get(f))
+                if v > 0:
+                    return v
+        return None
 
     def quote_last(self, symbol: str) -> Optional[float]:
         """Last traded price for a symbol (used to size the futures/ETF ratio for
-        derived tickers like /ES, /NQ). Returns None on failure."""
-        r = self._get(f"{self.base}/marketdata/v1/quotes",
-                      params={"symbols": symbol, "fields": "quote"})
-        if r is None or r.status_code != 200:
-            return None
+        derived tickers like /ES, /NQ). Returns None on failure.
+
+        Tries the query form and the path form of /quotes, then a price-history
+        fallback — futures quotes vary in both the endpoint shape and the key
+        the result is returned under."""
+        from urllib.parse import quote as _urlquote
+
+        attempts = (
+            (f"{self.base}/marketdata/v1/quotes", {"symbols": symbol, "fields": "quote"}),
+            (f"{self.base}/marketdata/v1/{_urlquote(symbol, safe='')}/quotes", None),
+        )
+        for url, params in attempts:
+            r = self._get(url, params=params)
+            if r is None or r.status_code != 200:
+                continue
+            try:
+                body = r.json() or {}
+            except Exception:  # pragma: no cover - network
+                continue
+            px = self._px_from_quote_body(body, symbol)
+            if px:
+                return px
+        # Last resort: the most recent minute candle's close.
         try:
-            body = r.json() or {}
+            r = self._get(f"{self.base}/marketdata/v1/pricehistory", params={
+                "symbol": symbol, "periodType": "day", "period": 1,
+                "frequencyType": "minute", "frequency": 1, "needExtendedHoursData": "true",
+            })
+            if r is not None and r.status_code == 200:
+                candles = (r.json() or {}).get("candles") or []
+                if candles:
+                    v = _f(candles[-1].get("close"))
+                    if v > 0:
+                        return v
         except Exception:  # pragma: no cover - network
-            return None
-        q = (body.get(symbol) or {}).get("quote") or {}
-        for k in ("lastPrice", "mark", "closePrice", "last"):
-            v = _f(q.get(k))
-            if v > 0:
-                return v
+            pass
         return None
