@@ -256,25 +256,6 @@ class SchwabChainClient:
         except (KeyError, TypeError, ValueError):
             return None
 
-    def raw_quote(self, symbol: str) -> dict:
-        """Raw Schwab quote JSON across endpoint forms (diagnostic for futures)."""
-        from urllib.parse import quote as _urlquote
-        out = {"symbol": symbol, "parsed": self.quote_last(symbol)}
-        forms = {
-            "query": (f"{self.base}/marketdata/v1/quotes",
-                      {"symbols": symbol, "fields": "quote,reference"}),
-            "path": (f"{self.base}/marketdata/v1/{_urlquote(symbol, safe='')}/quotes", None),
-        }
-        for name, (url, params) in forms.items():
-            r = self._get(url, params=params)
-            d = {"status": r.status_code if r else None}
-            try:
-                d["body"] = r.json() if r is not None else None
-            except Exception as exc:  # pragma: no cover
-                d["body"] = f"parse error: {exc}"
-            out[name] = d
-        return out
-
     _PX_FIELDS = ("lastPrice", "mark", "lastPriceInDouble", "closePrice", "last",
                   "extendedMarketLastPrice", "regularMarketLastPrice")
 
@@ -307,26 +288,20 @@ class SchwabChainClient:
         """Last traded price for a symbol (used to size the futures/ETF ratio for
         derived tickers like /ES, /NQ). Returns None on failure.
 
-        Tries the query form and the path form of /quotes, then a price-history
-        fallback — futures quotes vary in both the endpoint shape and the key
-        the result is returned under."""
-        from urllib.parse import quote as _urlquote
-
-        attempts = (
-            (f"{self.base}/marketdata/v1/quotes", {"symbols": symbol, "fields": "quote"}),
-            (f"{self.base}/marketdata/v1/{_urlquote(symbol, safe='')}/quotes", None),
-        )
-        for url, params in attempts:
-            r = self._get(url, params=params)
-            if r is None or r.status_code != 200:
-                continue
+        A continuous future ('/ES') comes back from the query endpoint under its
+        front-month contract key (e.g. '/ESH27'), so we scan every entry and read
+        many price fields. The path form (/{symbol}/quotes) is NOT used: for a
+        slashed symbol it resolves to a different instrument. Falls back to the
+        latest minute candle only if the quote call yields nothing."""
+        r = self._get(f"{self.base}/marketdata/v1/quotes",
+                      params={"symbols": symbol, "fields": "quote"})
+        if r is not None and r.status_code == 200:
             try:
-                body = r.json() or {}
+                px = self._px_from_quote_body(r.json() or {}, symbol)
+                if px:
+                    return px
             except Exception:  # pragma: no cover - network
-                continue
-            px = self._px_from_quote_body(body, symbol)
-            if px:
-                return px
+                pass
         # Last resort: the most recent minute candle's close.
         try:
             r = self._get(f"{self.base}/marketdata/v1/pricehistory", params={
