@@ -256,6 +256,17 @@ class SchwabChainClient:
         except (KeyError, TypeError, ValueError):
             return None
 
+    def raw_quote(self, symbol: str) -> dict:
+        """Raw Schwab /quotes JSON for a symbol (diagnostic for futures shapes)."""
+        r = self._get(f"{self.base}/marketdata/v1/quotes",
+                      params={"symbols": symbol, "fields": "quote,reference"})
+        out = {"symbol": symbol, "status": r.status_code if r else None}
+        try:
+            out["body"] = r.json() if r is not None else None
+        except Exception as exc:  # pragma: no cover
+            out["body"] = f"parse error: {exc}"
+        return out
+
     def quote_last(self, symbol: str) -> Optional[float]:
         """Last traded price for a symbol (used to size the futures/ETF ratio for
         derived tickers like /ES, /NQ). Returns None on failure."""
