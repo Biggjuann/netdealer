@@ -54,6 +54,9 @@ jobs:
       - name: Run IV-wall tests
         run: python tests/test_iv_walls.py
 
+      - name: Run quote-parse tests
+        run: python tests/test_quote_parse.py
+
       - name: Run IV-levels batch tests
         env:
           DATA_MODE: mock
