@@ -198,6 +198,19 @@ def iv_walls(ticker: str = Query(..., min_length=1),
     return JSONResponse(payload)
 
 
+@app.get("/api/_futquote")
+def _futquote(symbol: str = Query(..., min_length=1)) -> JSONResponse:
+    """TEMP diagnostic: raw Schwab /quotes shape for a futures symbol."""
+    inner = getattr(provider, "inner", provider)
+    fn = getattr(inner, "raw_quote", None)
+    if not fn:
+        return JSONResponse({"error": "no raw_quote on provider"}, status_code=501)
+    try:
+        return JSONResponse(fn(symbol))
+    except Exception as exc:  # pragma: no cover
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+
 def _resolve_expiry(exps, want: str):
     """Pick the expiry to use for a ticker: exact match if listed, else the
     nearest expiry on/after the requested date, else the latest available."""
