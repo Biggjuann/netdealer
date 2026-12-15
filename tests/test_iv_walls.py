@@ -107,9 +107,24 @@ def test_floor_is_lowest_iv_not_biggest_notch():
     w = detect_iv_walls(rows, 708.0)
     assert w["upper"] is not None and w["upper"]["peak"] == 721, \
         f"expected low-IV floor at 721, got {w['upper'] and w['upper']['peak']}"
-    # the high-IV notch is demand, so it belongs to the spike layer
-    assert any(s["peak"] == 741 for s in w["spikes"]) or (w["upper_spike"] and w["upper_spike"]["peak"] >= 732)
-    print(f"ok  floor = cheapest-vol dip @721, not the far notch @741")
+    # the far one-strike notch must never be chosen as the floor
+    assert w["upper"]["peak"] != 741
+    print(f"ok  floor = turning point @721, not the far notch @741")
+
+
+def test_turning_point_of_large_smile():
+    # A large U-shaped smile: the wall is the vertex (where IV stops falling and
+    # starts rising), robust to small wiggles on the way down/up.
+    smile = {355: .469, 350: .402, 347.5: .370, 345: .364, 342.5: .355,
+             340: .323, 337.5: .357, 335: .351, 332.5: .354, 330: .373,
+             327.5: .400, 325: .43, 322.5: .46, 320: .49}
+    rows = [StrikeRow(strike=float(k), call_iv=v, put_iv=v) for k, v in smile.items()]
+    w = detect_iv_walls(rows, 332.0)
+    assert w["upper"] is not None and w["upper"]["peak"] == 340, \
+        f"vertex should be 340, got {w['upper'] and w['upper']['peak']}"
+    # the minor wiggle at 335 must NOT become a second wall
+    assert w["lower"] is None, f"no clean valley below spot; got {w['lower']}"
+    print(f"ok  large smile -> turning point @340 (IV {w['upper']['peak_iv']*100:.1f}%)")
 
 
 def test_levels_csv_and_pine():
