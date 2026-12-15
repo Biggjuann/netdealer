@@ -1989,7 +1989,7 @@ async function runIvLevels(){
       }
       const exTag = x.exact ? "" : ` <span style="color:var(--amber)" title="requested ${x.requested_expiry}">≈</span>`;
       const hasLv = !!x.levels_csv && /\d/.test(x.levels_csv);
-      const seg = hasLv ? x.ticker+":"+x.levels_csv : "";
+      const seg = hasLv ? String(x.ticker).toUpperCase()+":"+x.levels_csv : "";
       const copyBtn = hasLv ? `<button class="mini" data-csv="${seg}">Copy</button>` : '<span style="color:var(--dim)">none</span>';
       const der = x.derived_from ? ` <span style="color:var(--dim);font-size:10px">·${x.derived_from}</span>` : "";
       return `<tr${hasLv?` data-csv="${seg}" style="cursor:pointer"`:` style="cursor:default"`}>`

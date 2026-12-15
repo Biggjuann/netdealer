@@ -256,7 +256,9 @@ def bulk_levels(results) -> str:
             continue
         csv = r.get("levels_csv") or ""
         if any(ch.isdigit() for ch in csv):
-            segs.append(f"{r['ticker']}:{csv}")
+            # Ticker MUST be upper-case: TradingView's syminfo.ticker is upper,
+            # and the indicator matches the blob key against it.
+            segs.append(f"{str(r['ticker']).upper()}:{csv}")
     return ";".join(segs)
 
 
@@ -286,11 +288,12 @@ num(arr, i) =>
 
 levelsFor(tk) =>
     out = ""
+    utk = str.upper(tk)
     for s in str.split(blob, ";")
         kv = str.split(s, ":")
         if array.size(kv) == 2 and out == ""
-            sym = array.get(kv, 0)
-            if tk == sym or str.startswith(tk, sym)
+            sym = str.upper(array.get(kv, 0))
+            if utk == sym or str.startswith(utk, sym)
                 out := array.get(kv, 1)
     out
 
