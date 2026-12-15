@@ -9,11 +9,14 @@ concentrated option positioning:
 * an **IV spike** — a strike whose IV pokes to a local *high* (a peak). High IV =
   net demand / hedging pressure, which tends to repel price.
 
-We rank each kink by its topographic *prominence* (how far IV rises/falls on both
-sides before reversing, within ``window`` strikes), so the overall skew doesn't
-matter — only the local inconsistency does. We report the strongest floor and the
-strongest spike on each side of spot, each as a strike zone with its peak strike
-+ IV, ready to plot in TradingView.
+To find these robustly we work on a *smoothed* copy of the smile (a centered
+moving average), so a single-strike wiggle can't be mistaken for the turn. The
+**turning point** of a large smile — the vertex where IV stops falling and starts
+rising — is the floor; we rank floors by how low that smoothed vertex sits (the
+deepest turn wins) and spikes by how high, prominence breaking ties, then snap
+each to the true raw strike at the vertex. We report the floor and the spike on
+each side of spot, each as a strike zone with its peak strike + IV, ready to plot
+in TradingView.
 """
 from __future__ import annotations
 
@@ -25,88 +28,101 @@ def _rep_iv(row) -> Optional[float]:
     return sum(ivs) / len(ivs) if ivs else None
 
 
-def _prominent(strikes: List[float], ivs: List[float], spot: Optional[float],
-               window: int, min_prom: float, want_min: bool) -> tuple:
-    """Find prominent local extrema in the IV smile.
+def _smooth(ivs: List[float], k: int) -> List[float]:
+    """Centered moving average (±k strikes). Flattens single-strike noise so we
+    find the *turning point* of the smile, not a one-strike wiggle."""
+    n = len(ivs)
+    out = []
+    for i in range(n):
+        lo, hi = max(0, i - k), min(n - 1, i + k)
+        out.append(sum(ivs[lo:hi + 1]) / (hi - lo + 1))
+    return out
 
-    ``want_min=True`` finds valleys (IV floors); ``want_min=False`` finds peaks
-    (IV spikes). Each extremum is scored by prominence — how far IV climbs away
-    from it on both sides (within ``window`` strikes) before reversing — and
-    expanded into a contiguous strike zone of near-equal IV. Returns
-    ``(lower, upper, all)``: the strongest extremum below spot, the strongest at
-    or above spot, and every extremum sorted strongest-first.
+
+def _prominent(strikes: List[float], ivs: List[float], spot: Optional[float],
+               window: int, min_prom: float, want_min: bool, smooth: int = 2) -> tuple:
+    """Find the smile's turning points (floors if ``want_min`` else spikes).
+
+    A large IV smile is U-shaped: its *turning point* (vertex) is the strike
+    where IV stops falling and starts rising — that is the wall. We detect
+    extrema on a SMOOTHED copy of the smile so a single-strike wiggle can't be
+    mistaken for the turn, then snap each to the true raw strike at the vertex.
+    Returns ``(lower, upper, all)``, ranked by the smoothed IV level (floors =
+    lowest / deepest turn, spikes = highest), prominence breaking ties.
     """
     n = len(ivs)
+    if n < 3:
+        return None, None, []
+    siv = _smooth(ivs, smooth)
     found = []
     i = 1
     while i < n - 1:
         if want_min:
-            is_ext = (ivs[i] <= ivs[i - 1] and ivs[i] <= ivs[i + 1]
-                      and (ivs[i] < ivs[i - 1] or ivs[i] < ivs[i + 1]))
+            is_ext = (siv[i] <= siv[i - 1] and siv[i] <= siv[i + 1]
+                      and (siv[i] < siv[i - 1] or siv[i] < siv[i + 1]))
         else:
-            is_ext = (ivs[i] >= ivs[i - 1] and ivs[i] >= ivs[i + 1]
-                      and (ivs[i] > ivs[i - 1] or ivs[i] > ivs[i + 1]))
+            is_ext = (siv[i] >= siv[i - 1] and siv[i] >= siv[i + 1]
+                      and (siv[i] > siv[i - 1] or siv[i] > siv[i + 1]))
         if not is_ext:
             i += 1
             continue
         lo = max(0, i - window)
         hi = min(n - 1, i + window)
         if want_min:
-            left = max(ivs[lo:i]) if i > lo else ivs[i]
-            right = max(ivs[i + 1:hi + 1]) if hi > i else ivs[i]
-            prom = min(left, right) - ivs[i]
+            left = max(siv[lo:i]) if i > lo else siv[i]
+            right = max(siv[i + 1:hi + 1]) if hi > i else siv[i]
+            prom = min(left, right) - siv[i]
         else:
-            left = min(ivs[lo:i]) if i > lo else ivs[i]
-            right = min(ivs[i + 1:hi + 1]) if hi > i else ivs[i]
-            prom = ivs[i] - max(left, right)
+            left = min(siv[lo:i]) if i > lo else siv[i]
+            right = min(siv[i + 1:hi + 1]) if hi > i else siv[i]
+            prom = siv[i] - max(left, right)
         if prom < min_prom:
             i += 1
             continue
+        # Snap the smoothed vertex to the true raw extremum strike nearby.
+        a0, b0 = max(0, i - smooth), min(n - 1, i + smooth)
+        j = (min if want_min else max)(range(a0, b0 + 1), key=lambda t: ivs[t])
+        # Raw-IV zone around the vertex, then widen to >=3 strikes for shading.
         tol = min(prom * 0.33, 0.006)
-        a = i
-        while a - 1 >= 0 and (ivs[a - 1] <= ivs[i] + tol if want_min
-                              else ivs[a - 1] >= ivs[i] - tol):
+        a = j
+        while a - 1 >= 0 and (ivs[a - 1] <= ivs[j] + tol if want_min
+                              else ivs[a - 1] >= ivs[j] - tol):
             a -= 1
-        b = i
-        while b + 1 < n and (ivs[b + 1] <= ivs[i] + tol if want_min
-                             else ivs[b + 1] >= ivs[i] - tol):
+        b = j
+        while b + 1 < n and (ivs[b + 1] <= ivs[j] + tol if want_min
+                             else ivs[b + 1] >= ivs[j] - tol):
             b += 1
-        # kind reflects the TRUE shape (sharp dip/spike vs broad floor/peak)...
         true_span = b - a
         if want_min:
             kind = "dip" if true_span <= 2 else "floor"
         else:
             kind = "spike" if true_span <= 2 else "peak"
-        # ...but always widen the drawn zone to the peak strike ± 1 neighbour, so
-        # even a single-strike V shades a 3-strike band (peaks are interior, so
-        # i-1 and i+1 always exist).
-        a = min(a, i - 1)
-        b = max(b, i + 1)
+        a = min(a, max(0, j - 1))
+        b = max(b, min(n - 1, j + 1))
         found.append({
             "low": round(strikes[a], 2), "high": round(strikes[b], 2),
-            "peak": round(strikes[i], 2), "peak_iv": round(ivs[i], 4),
-            "strength": round(prom, 4), "kind": kind,
+            "peak": round(strikes[j], 2), "peak_iv": round(ivs[j], 4),
+            "strength": round(prom, 4), "kind": kind, "_rank": siv[i],
         })
-        i = b + 1
+        i = max(b, b0) + 1
 
-    # Rank by IV LEVEL, not raw prominence: an IV floor is the *cheapest-vol*
-    # dip (lowest IV), a spike the *most-expensive* bump (highest IV). Prominence
-    # only gates what counts as a real local extremum (min_prom above) — ranking
-    # on it alone wrongly favours a sharp one-strike notch sitting high in a steep
-    # wing over the true, lower floor near the money. Prominence breaks ties.
+    # Rank by the SMOOTHED IV level (the depth of the turn): floors = lowest,
+    # spikes = highest. Prominence breaks ties.
     if want_min:
-        found.sort(key=lambda f: (f["peak_iv"], -f["strength"]))
+        found.sort(key=lambda f: (f["_rank"], -f["strength"]))
     else:
-        found.sort(key=lambda f: (-f["peak_iv"], -f["strength"]))
+        found.sort(key=lambda f: (-f["_rank"], -f["strength"]))
     lower = upper = None
     if spot:
         lower = next((f for f in found if f["peak"] < spot), None)
         upper = next((f for f in found if f["peak"] >= spot), None)
+    for f in found:
+        f.pop("_rank", None)
     return lower, upper, found
 
 
 def detect_iv_walls(rows, spot: Optional[float], window: int = 6,
-                    min_prom: float = 0.007, max_per_side: int = 3) -> dict:
+                    min_prom: float = 0.004, max_per_side: int = 3) -> dict:
     """Detect IV floors (walls) and IV spikes, split into lower / upper on each.
 
     Returns a dict with two layers:
