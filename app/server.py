@@ -5,6 +5,8 @@ Endpoints
     GET /api/config             -> mode, tickers, model params (health check)
     GET /api/expiries?ticker=   -> available expiration dates
     GET /api/net-dealer?ticker=&expiry=  -> the "C" target + full chain analysis
+    GET /api/full-chain?ticker=&expiry=  -> every strike's raw call/put OI/vol/IV/ask
+    GET /api/chain-history?ticker=&date= -> a stored daily chain snapshot
     GET /api/scan               -> curated universe ranked by projected %-gain to C
 """
 from __future__ import annotations
@@ -47,6 +49,41 @@ app.add_middleware(
 provider = build_provider()
 store = TradeStore(settings.db_path)
 CS_COLLECTION = "credit_spreads"
+# One option-chain snapshot per (ticker, trading-day), captured whenever a chain
+# is fetched, so /api/chain-history can serve a past day's positioning. Durable
+# only with a mounted volume (DB_PATH); otherwise ephemeral across redeploys.
+CHAIN_COLLECTION = "chain_history"
+
+
+def _trading_day() -> str:
+    """The ET calendar date to key a snapshot under (snapshots are per-day)."""
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    except Exception:  # pragma: no cover - defensive
+        return dt.datetime.now(dt.timezone.utc).date().isoformat()
+
+
+def _snapshot_chain(ticker: str, expiry: str, rows, spot, summary: dict = None) -> None:
+    """Persist today's chain for ``ticker`` (overwrites earlier same-day capture)."""
+    tk = ticker.upper()
+    day = _trading_day()
+    rec = {
+        "id": f"{tk}:{day}",
+        "ticker": tk,
+        "date": day,
+        "expiry": expiry,
+        "spot": round(spot, 4) if spot else None,
+        "captured_ts": int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000),
+        "mode": "live" if settings.live else "mock",
+        "strikes": [asdict(r) for r in rows],
+    }
+    if summary:
+        rec["summary"] = summary
+    try:
+        store.put(CHAIN_COLLECTION, rec["id"], rec)
+    except Exception as exc:  # pragma: no cover - never let capture break a request
+        log.warning("chain snapshot %s failed: %s", rec["id"], exc)
 
 
 def require_token(x_access_token: str = Header(None)) -> None:
@@ -167,7 +204,74 @@ def net_dealer(ticker: str = Query(..., min_length=1),
         if stats:
             payload["adr_percent"] = stats.get("adr_percent")
             payload["max_range_percent"] = stats.get("max_range_percent")
+
+    _snapshot_chain(ticker, expiry, rows, spot, summary={
+        "c_target": result.c_target, "max_pain": result.max_pain,
+        "call_wall": result.call_wall, "put_wall": result.put_wall,
+        "long_avg": result.long_avg, "short_avg": result.short_avg,
+        "atm_iv": result.atm_iv, "expected_move": result.expected_move,
+        "total_call_oi": result.total_call_oi, "total_put_oi": result.total_put_oi,
+        "trade_side": result.trade_side, "crush_direction": result.crush_direction,
+        "confidence": payload.get("confidence"),
+    })
     return JSONResponse(payload)
+
+
+@app.get("/api/full-chain")
+def full_chain(ticker: str = Query(..., min_length=1),
+               expiry: str = Query(..., min_length=8)) -> JSONResponse:
+    """The full live option chain for one ticker/expiry: every strike's call +
+    put OI, volume, IV and ask, merged into one row per strike. Also captures a
+    daily snapshot so /api/chain-history can serve this day later.
+    """
+    try:
+        rows, spot = provider.get_chain(ticker, expiry, settings.strike_count)
+    except Exception as exc:  # pragma: no cover - network
+        log.warning("full-chain %s %s failed: %s", ticker, expiry, exc)
+        return JSONResponse({"error": f"chain fetch failed: {exc}"}, status_code=502)
+    if not rows:
+        return JSONResponse({"error": "no chain"}, status_code=502)
+
+    strikes = [asdict(r) for r in rows]
+    _snapshot_chain(ticker, expiry, rows, spot)
+    payload = {
+        "ticker": ticker.upper(), "expiry": expiry,
+        "mode": "live" if settings.live else "mock",
+        "spot": round(spot, 4) if spot else None,
+        "count": len(strikes),
+        "strikes": strikes,
+    }
+    info = getattr(provider, "info", lambda _t: None)(ticker)
+    if info:
+        payload["derived_from"] = info["base"]
+        payload["ratio"] = info["ratio"]
+    return JSONResponse(payload)
+
+
+@app.get("/api/chain-history")
+def chain_history(ticker: str = Query(..., min_length=1),
+                  date: str = Query("", description="YYYY-MM-DD; blank = latest snapshot")) -> JSONResponse:
+    """A stored option-chain snapshot for ``ticker`` on a past day.
+
+    Snapshots are captured automatically whenever that ticker's chain is fetched
+    (via /api/full-chain or /api/net-dealer), one per trading day. Returns the
+    snapshot plus the list of dates available for the ticker. With no ``date``,
+    returns the most recent snapshot.
+    """
+    tk = ticker.upper()
+    ids = store.list_ids(CHAIN_COLLECTION, tk + ":")
+    dates = [i.split(":", 1)[1] for i in ids]
+    if not dates:
+        return JSONResponse({"ticker": tk, "available_dates": [],
+                             "error": "no snapshots captured for this ticker yet"},
+                            status_code=404)
+    want = date.strip() or dates[-1]
+    rec = store.get(CHAIN_COLLECTION, f"{tk}:{want}")
+    if not rec:
+        return JSONResponse({"ticker": tk, "date": want, "available_dates": dates,
+                             "error": "no snapshot for that date"}, status_code=404)
+    rec["available_dates"] = dates
+    return JSONResponse(rec)
 
 
 @app.get("/api/iv-walls")
