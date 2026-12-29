@@ -64,6 +64,29 @@ class TradeStore:
                 continue
         return out
 
+    def get(self, collection: str, rec_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT data FROM records WHERE collection=? AND id=?",
+                (collection, rec_id)).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row[0])
+        except json.JSONDecodeError:
+            return None
+
+    def list_ids(self, collection: str, prefix: str = "") -> List[str]:
+        """Record ids in a collection, optionally those starting with ``prefix``
+        (used to enumerate a ticker's snapshot dates without loading the data)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM records WHERE collection=? AND id LIKE ? ESCAPE '\\' "
+                "ORDER BY id",
+                (collection, prefix.replace("\\", "\\\\").replace("%", "\\%")
+                 .replace("_", "\\_") + "%")).fetchall()
+        return [r[0] for r in rows]
+
     def put(self, collection: str, rec_id: str, data: dict) -> dict:
         ts = int(data.get("ts") or data.get("closed_ts") or time.time() * 1000)
         with self._lock:

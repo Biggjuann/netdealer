@@ -62,6 +62,11 @@ jobs:
           DATA_MODE: mock
         run: python tests/test_iv_batch.py
 
+      - name: Run full-chain / chain-history endpoint tests
+        env:
+          DATA_MODE: mock
+        run: python tests/test_chain_endpoints.py
+
       - name: Smoke-test the app boots (mock mode)
         env:
           DATA_MODE: mock
