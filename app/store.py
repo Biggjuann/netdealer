@@ -20,7 +20,15 @@ log = logging.getLogger("store")
 
 class TradeStore:
     def __init__(self, path: str):
+        self.requested = path
         self.path = self._resolve(path)
+        # Persistent only when the DB lives on a MOUNTED VOLUME — i.e. we kept the
+        # requested on-disk path and its directory sits on a filesystem distinct
+        # from the container root (a Railway volume is a separate mount). A path
+        # that fell back, is in-memory, or is just writable ephemeral disk on the
+        # same device as "/" is not persistent across redeploys.
+        self.persistent = (self.path == path and path != ":memory:"
+                           and self._on_distinct_mount(self.path))
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.execute("""
@@ -32,7 +40,17 @@ class TradeStore:
                 PRIMARY KEY (collection, id)
             )""")
         self._conn.commit()
-        log.info("trade store at %s", self.path)
+        log.info("trade store at %s (persistent=%s)", self.path, self.persistent)
+
+    @staticmethod
+    def _on_distinct_mount(path: str) -> bool:
+        """True if ``path``'s directory is on a different device than ``/`` —
+        the signature of a mounted volume versus the ephemeral container root."""
+        try:
+            d = os.path.dirname(path) or "."
+            return os.stat(d).st_dev != os.stat("/").st_dev
+        except OSError:
+            return False
 
     @staticmethod
     def _resolve(path: str) -> str:

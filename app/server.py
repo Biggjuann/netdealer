@@ -112,6 +112,10 @@ def config() -> JSONResponse:
         "blend_alpha": settings.blend_alpha,
         "token_configured": bool(settings.token_share_key),
         "store_enabled": bool(settings.app_access_token),
+        # DB persistence: whether the SQLite store kept its configured on-disk
+        # path (a mounted volume) or fell back to an ephemeral file / memory.
+        "db_path": store.path,
+        "db_persistent": store.persistent,
     })
 
 
