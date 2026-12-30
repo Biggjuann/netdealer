@@ -137,19 +137,33 @@ def test_collector_captures_full_chain():
 
 def test_sweep_removes_invalid_records():
     from app import server
-    # Plant a zero-strike record directly, then sweep it out.
-    bad_id = "QQQ:2020-01-01T09:30"
-    server.store.put(server.CHAIN_COLLECTION, bad_id,
-                     {"id": bad_id, "ticker": "QQQ", "stamp": "2020-01-01T09:30",
-                      "date": "2020-01-01", "expiry": "2020-01-01", "strikes": []})
-    assert server.store.get(server.CHAIN_COLLECTION, bad_id) is not None
+    C = server.CHAIN_COLLECTION
+    # (a) zero-strike minute record -> swept.
+    zero_id = "QQQ:2020-01-01T09:30"
+    server.store.put(C, zero_id, {"id": zero_id, "ticker": "QQQ",
+                                  "stamp": "2020-01-01T09:30", "date": "2020-01-01",
+                                  "expiry": "2020-01-01", "strikes": []})
+    # (b) legacy per-day record on a day that also has a real minute snapshot -> swept.
+    exp = _an_expiry("QQQ")
+    client.get(f"/api/full-chain?ticker=QQQ&expiry={exp}")   # ensures a minute snapshot today
+    today = server._et_now().date().isoformat()
+    legacy_super = f"QQQ:{today}"
+    server.store.put(C, legacy_super, {"id": legacy_super, "ticker": "QQQ",
+                                       "date": today, "expiry": exp,
+                                       "strikes": [{"strike": 1.0}] * 80})  # no "stamp"/"T"
+    # (c) legacy-only day (no minute snapshot) -> preserved.
+    legacy_only = "QQQ:2019-06-06"
+    server.store.put(C, legacy_only, {"id": legacy_only, "ticker": "QQQ",
+                                      "date": "2019-06-06", "expiry": "2019-06-06",
+                                      "strikes": [{"strike": 1.0}] * 80})
+
     removed = server._sweep_invalid_snapshots()
-    assert removed >= 1
-    assert server.store.get(server.CHAIN_COLLECTION, bad_id) is None, "zero-strike swept"
-    # A good QQQ snapshot survives the sweep.
+    assert server.store.get(C, zero_id) is None, "zero-strike swept"
+    assert server.store.get(C, legacy_super) is None, "superseded legacy day swept"
+    assert server.store.get(C, legacy_only) is not None, "legacy-only day preserved"
     good = client.get("/api/chain-history?ticker=QQQ").json()
-    assert good.get("strikes"), "valid snapshot preserved through sweep"
-    print(f"ok  sweep: removed {removed} invalid record(s), kept valid history")
+    assert good.get("strikes"), "valid minute snapshot preserved through sweep"
+    print(f"ok  sweep: removed {removed} record(s); kept legacy-only day + valid history")
 
 
 if __name__ == "__main__":

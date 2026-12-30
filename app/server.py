@@ -805,26 +805,41 @@ def _collector_loop() -> None:  # pragma: no cover - timing/network loop
 
 
 def _sweep_invalid_snapshots() -> int:
-    """One-time cleanup: delete empty/incomplete snapshots left by earlier builds
-    (zero strikes, or a core-ticker record below the min-strike floor). Valid
-    snapshots are preserved."""
+    """One-time cleanup of records left by earlier builds. Deletes:
+      * empty snapshots (zero strikes);
+      * a core-ticker (SPY/QQQ) snapshot below the min-strike floor;
+      * a legacy per-day record (no minute stamp / no aggregates) once a proper
+        minute snapshot exists for that same ticker and day.
+    A day that has ONLY a legacy record is preserved (it is the sole history for
+    that day)."""
     removed = 0
     try:
-        for rid in store.list_ids(CHAIN_COLLECTION):
+        ids = store.list_ids(CHAIN_COLLECTION)
+        # (ticker, day) pairs that already have a real per-minute snapshot.
+        minute_days = set()
+        for rid in ids:
+            tk, _, stamp = rid.partition(":")
+            if "T" in stamp:
+                minute_days.add((tk, stamp.split("T")[0]))
+        for rid in ids:
             rec = store.get(CHAIN_COLLECTION, rid)
             if rec is None:
                 continue
+            tk = rec.get("ticker") or rid.partition(":")[0]
+            stamp = rec.get("stamp") or rid.partition(":")[2]
             n = len(rec.get("strikes") or [])
-            tk = rec.get("ticker", "")
-            bad = (n == 0) or (tk in COLLECTOR_TICKERS and n < CHAIN_MIN_STRIKES)
+            legacy = "T" not in stamp
+            superseded = legacy and (tk, stamp.split("T")[0]) in minute_days
+            bad = (n == 0) or (tk in COLLECTOR_TICKERS and n < CHAIN_MIN_STRIKES) or superseded
             if bad:
                 store.delete(CHAIN_COLLECTION, rid)
                 removed += 1
-                log.info("swept invalid snapshot %s (%d strikes)", rid, n)
+                log.info("swept snapshot %s (%d strikes, legacy=%s, superseded=%s)",
+                         rid, n, legacy, superseded)
     except Exception as exc:  # pragma: no cover - defensive
         log.warning("snapshot sweep failed: %s", exc)
     if removed:
-        log.info("snapshot sweep removed %d invalid record(s)", removed)
+        log.info("snapshot sweep removed %d record(s)", removed)
     return removed
 
 
