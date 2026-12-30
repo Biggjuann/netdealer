@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 from dataclasses import asdict
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
@@ -57,6 +59,9 @@ CHAIN_COLLECTION = "chain_history"
 
 # How many days of intraday snapshots to keep per ticker (bounds volume growth).
 CHAIN_HISTORY_DAYS = int(os.getenv("CHAIN_HISTORY_DAYS", "14"))
+# A snapshot with fewer than this many strikes is treated as incomplete and is
+# rejected by the automated collector (liquid names carry hundreds of strikes).
+CHAIN_MIN_STRIKES = int(os.getenv("CHAIN_MIN_STRIKES", "20"))
 
 
 def _et_now():
@@ -97,15 +102,37 @@ def _prune_history(tk: str) -> None:
         log.warning("chain history prune %s failed: %s", tk, exc)
 
 
-def _snapshot_chain(ticker: str, expiry: str, rows, spot, summary: dict = None) -> None:
-    """Persist a per-minute chain snapshot for ``ticker`` (overwrites within the
-    same ET minute). Builds an intraday time-series; old days are pruned."""
+def _snapshot_chain(ticker: str, expiry: str, rows, spot, summary: dict = None,
+                    min_strikes: int = 1) -> bool:
+    """Persist a per-minute chain snapshot for ``ticker``. Returns True if stored.
+
+    Guards against the data-quality failures we have seen:
+      * rejects empty / incomplete chains (fewer than ``min_strikes`` strikes or
+        no spot) so a bad fetch never lands in the history;
+      * never overwrites a RICHER snapshot already captured in the same ET minute
+        (so a windowed or partial fetch can't clobber a full one).
+    Valid older snapshots are always preserved; only days beyond the retention
+    window are pruned.
+    """
     tk = ticker.upper()
+    n = len(rows) if rows else 0
+    if n < max(1, min_strikes) or spot is None:
+        log.warning("chain snapshot %s rejected: incomplete (%d strikes, spot=%s, expiry=%s)",
+                    tk, n, spot, expiry)
+        return False
+
     now = _et_now()
     stamp = _snap_stamp(now)
+    rid = f"{tk}:{stamp}"
+    existing = store.get(CHAIN_COLLECTION, rid)
+    if existing and len(existing.get("strikes") or []) > n:
+        log.info("chain snapshot %s kept: existing minute has %d strikes >= new %d",
+                 rid, len(existing.get("strikes") or []), n)
+        return False
+
     agg = _cheap_aggregates(rows, spot)
     rec = {
-        "id": f"{tk}:{stamp}",
+        "id": rid,
         "ticker": tk,
         "stamp": stamp,                    # ET minute, e.g. 2026-12-30T14:32
         "date": stamp.split("T")[0],       # ET day, for day-level queries
@@ -119,10 +146,12 @@ def _snapshot_chain(ticker: str, expiry: str, rows, spot, summary: dict = None) 
     if summary:
         rec["summary"] = summary
     try:
-        store.put(CHAIN_COLLECTION, rec["id"], rec)
+        store.put(CHAIN_COLLECTION, rid, rec)
         _prune_history(tk)
+        return True
     except Exception as exc:  # pragma: no cover - never let capture break a request
-        log.warning("chain snapshot %s failed: %s", rec["id"], exc)
+        log.warning("chain snapshot %s failed: %s", rid, exc)
+        return False
 
 
 def require_token(x_access_token: str = Header(None)) -> None:
@@ -155,6 +184,11 @@ def config() -> JSONResponse:
         # path (a mounted volume) or fell back to an ephemeral file / memory.
         "db_path": store.path,
         "db_persistent": store.persistent,
+        # Automated chain-history collector.
+        "collector_enabled": COLLECTOR_ENABLED,
+        "collector_tickers": COLLECTOR_TICKERS,
+        "collector_interval_sec": COLLECTOR_INTERVAL,
+        "chain_min_strikes": CHAIN_MIN_STRIKES,
     })
 
 
@@ -248,15 +282,10 @@ def net_dealer(ticker: str = Query(..., min_length=1),
             payload["adr_percent"] = stats.get("adr_percent")
             payload["max_range_percent"] = stats.get("max_range_percent")
 
-    _snapshot_chain(ticker, expiry, rows, spot, summary={
-        "c_target": result.c_target, "max_pain": result.max_pain,
-        "call_wall": result.call_wall, "put_wall": result.put_wall,
-        "long_avg": result.long_avg, "short_avg": result.short_avg,
-        "atm_iv": result.atm_iv, "expected_move": result.expected_move,
-        "total_call_oi": result.total_call_oi, "total_put_oi": result.total_put_oi,
-        "trade_side": result.trade_side, "crush_direction": result.crush_direction,
-        "confidence": payload.get("confidence"),
-    })
+    # NOTE: net-dealer fetches only a windowed chain (settings.strike_count), so it
+    # does NOT write to chain-history — snapshots must be the full unrestricted
+    # chain. History is built by /api/full-chain (unrestricted) and the automated
+    # SPY/QQQ collector.
     return JSONResponse(payload)
 
 
@@ -294,7 +323,10 @@ def full_chain(ticker: str = Query(..., min_length=1),
         return JSONResponse({"error": "no chain"}, status_code=502)
 
     strike_rows = [asdict(r) for r in rows]
-    _snapshot_chain(ticker, expiry, rows, spot)
+    # Only the unrestricted chain feeds the history; a windowed fetch must never
+    # overwrite a full snapshot (the non-clobber guard also protects this).
+    if window is None:
+        _snapshot_chain(ticker, expiry, rows, spot)
     payload = {
         "ticker": ticker.upper(), "expiry": expiry,
         "mode": "live" if settings.live else "mock",
@@ -680,6 +712,132 @@ def credit_spread(
         "session": _cs_session(),
         **spreads,
     })
+
+
+# ---------------------------------------------------------------------------
+# Automated chain-history collector
+#
+# A background thread that, during regular trading hours, captures the FULL
+# unrestricted chain for a fixed set of liquid tickers (SPY, QQQ) at the correct
+# trading-day expiry, once per interval. It validates every fetch, retries
+# transient failures, and only writes complete snapshots — so history fills in
+# automatically and never with the empty/partial records we saw before.
+# ---------------------------------------------------------------------------
+def _env_flag(name: str, default: str = "1") -> bool:
+    return os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+
+COLLECTOR_ENABLED = _env_flag("CHAIN_COLLECTOR", "1")
+COLLECTOR_TICKERS = [t.strip().upper() for t in
+                     os.getenv("CHAIN_COLLECTOR_TICKERS", "SPY,QQQ").split(",") if t.strip()]
+COLLECTOR_INTERVAL = max(30, int(os.getenv("CHAIN_COLLECTOR_INTERVAL", "60")))
+COLLECTOR_RETRIES = max(1, int(os.getenv("CHAIN_COLLECTOR_RETRIES", "3")))
+COLLECTOR_RTH_ONLY = _env_flag("CHAIN_COLLECTOR_RTH_ONLY", "1")
+_collector_thread = None
+
+
+def _collect_one(tk: str) -> bool:
+    """Capture one full-chain snapshot for ``tk`` at the current trading-day
+    expiry, with retries. Returns True if a complete snapshot was stored."""
+    today = _et_now().date().isoformat()
+    last = ""
+    for attempt in range(1, COLLECTOR_RETRIES + 1):
+        try:
+            exps = provider.get_expirations(tk)
+            used, _exact = _resolve_expiry(exps, today)   # correct trading-day expiry
+            if not used:
+                last = "no expirations"
+                raise ValueError(last)
+            fetch = getattr(provider, "get_full_chain", None)
+            rows, spot = (fetch(tk, used) if fetch
+                          else provider.get_chain(tk, used, 2000))
+            if not rows or spot is None or len(rows) < CHAIN_MIN_STRIKES:
+                last = f"incomplete ({len(rows) if rows else 0} strikes, spot={spot})"
+                raise ValueError(last)
+            # A full positioning summary so the intraday series carries dealer metrics.
+            ty, dte = t_years(used)
+            summary = None
+            try:
+                res = compute(tk, used, rows, spot, ty, dte,
+                              r=settings.risk_free_rate, fallback_iv=settings.fallback_iv,
+                              volume_weight=settings.volume_weight, blend_mode=settings.blend_mode,
+                              blend_alpha=settings.blend_alpha)
+                summary = {
+                    "c_target": res.c_target, "max_pain": res.max_pain,
+                    "call_wall": res.call_wall, "put_wall": res.put_wall,
+                    "long_avg": res.long_avg, "short_avg": res.short_avg,
+                    "atm_iv": res.atm_iv, "expected_move": res.expected_move,
+                    "trade_side": res.trade_side, "crush_direction": res.crush_direction,
+                }
+            except Exception as exc:  # summary is best-effort; the chain still stores
+                log.warning("collector %s summary failed: %s", tk, exc)
+            if _snapshot_chain(tk, used, rows, spot, summary=summary,
+                               min_strikes=CHAIN_MIN_STRIKES):
+                log.info("collector captured %s %s (%d strikes)", tk, used, len(rows))
+                return True
+            last = "rejected by snapshot guard"
+        except Exception as exc:  # pragma: no cover - network/runtime
+            last = str(exc)
+            log.warning("collector %s attempt %d/%d failed: %s",
+                        tk, attempt, COLLECTOR_RETRIES, last)
+            time.sleep(min(5, attempt))
+    log.warning("collector %s gave up after %d attempts: %s", tk, COLLECTOR_RETRIES, last)
+    return False
+
+
+def _collector_loop() -> None:  # pragma: no cover - timing/network loop
+    log.info("chain collector started: tickers=%s interval=%ss rth_only=%s",
+             COLLECTOR_TICKERS, COLLECTOR_INTERVAL, COLLECTOR_RTH_ONLY)
+    while True:
+        try:
+            open_now = True
+            if COLLECTOR_RTH_ONLY:
+                try:
+                    open_now = bool(eod_state()["is_open"])
+                except Exception:
+                    open_now = True
+            if open_now:
+                for tk in COLLECTOR_TICKERS:
+                    _collect_one(tk)
+        except Exception as exc:
+            log.warning("chain collector tick failed: %s", exc)
+        time.sleep(COLLECTOR_INTERVAL)
+
+
+def _sweep_invalid_snapshots() -> int:
+    """One-time cleanup: delete empty/incomplete snapshots left by earlier builds
+    (zero strikes, or a core-ticker record below the min-strike floor). Valid
+    snapshots are preserved."""
+    removed = 0
+    try:
+        for rid in store.list_ids(CHAIN_COLLECTION):
+            rec = store.get(CHAIN_COLLECTION, rid)
+            if rec is None:
+                continue
+            n = len(rec.get("strikes") or [])
+            tk = rec.get("ticker", "")
+            bad = (n == 0) or (tk in COLLECTOR_TICKERS and n < CHAIN_MIN_STRIKES)
+            if bad:
+                store.delete(CHAIN_COLLECTION, rid)
+                removed += 1
+                log.info("swept invalid snapshot %s (%d strikes)", rid, n)
+    except Exception as exc:  # pragma: no cover - defensive
+        log.warning("snapshot sweep failed: %s", exc)
+    if removed:
+        log.info("snapshot sweep removed %d invalid record(s)", removed)
+    return removed
+
+
+@app.on_event("startup")
+def _on_startup() -> None:  # pragma: no cover - exercised only on a real boot
+    _sweep_invalid_snapshots()
+    global _collector_thread
+    if COLLECTOR_ENABLED and _collector_thread is None:
+        _collector_thread = threading.Thread(target=_collector_loop,
+                                              name="chain-collector", daemon=True)
+        _collector_thread.start()
+    elif not COLLECTOR_ENABLED:
+        log.info("chain collector disabled (CHAIN_COLLECTOR=0)")
 
 
 def main() -> None:

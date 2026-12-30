@@ -105,6 +105,53 @@ def test_chain_history_missing_stamp_404():
     print("ok  chain-history: missing stamp -> 404 with available_stamps")
 
 
+def test_snapshot_guard_rejects_empty_and_preserves_richer():
+    from app import server
+    from app.net_dealer import StrikeRow
+    rows = [StrikeRow(strike=100.0 + i, call_oi=10, put_oi=10) for i in range(30)]
+    # Empty / no-spot / below-floor are rejected.
+    assert server._snapshot_chain("TESTX", "2026-12-30", [], 100.0) is False
+    assert server._snapshot_chain("TESTX", "2026-12-30", rows, None) is False
+    assert server._snapshot_chain("TESTX", "2026-12-30", rows, 100.0, min_strikes=999) is False
+    # A valid full capture stores.
+    assert server._snapshot_chain("TESTX", "2026-12-30", rows, 100.0) is True
+    # A smaller same-minute capture must NOT clobber the richer one.
+    assert server._snapshot_chain("TESTX", "2026-12-30", rows[:5], 100.0) is False
+    rec = server.store.get(server.CHAIN_COLLECTION,
+                           f"TESTX:{server._snap_stamp()}")
+    assert rec and len(rec["strikes"]) == 30, "richer snapshot preserved"
+    print("ok  snapshot guard: rejects empty/incomplete, preserves richer minute")
+
+
+def test_collector_captures_full_chain():
+    from app import server
+    ok = server._collect_one("QQQ")
+    assert ok is True, "collector should capture a full QQQ snapshot in mock mode"
+    latest = client.get("/api/chain-history?ticker=QQQ").json()
+    assert latest["aggregates"]["strikes"] >= server.CHAIN_MIN_STRIKES
+    assert latest.get("summary"), "collector attaches a dealer summary"
+    assert latest["expiry"], "collector resolves a trading-day expiry"
+    print(f"ok  collector: captured QQQ {latest['expiry']} "
+          f"({latest['aggregates']['strikes']} strikes, summary present)")
+
+
+def test_sweep_removes_invalid_records():
+    from app import server
+    # Plant a zero-strike record directly, then sweep it out.
+    bad_id = "QQQ:2020-01-01T09:30"
+    server.store.put(server.CHAIN_COLLECTION, bad_id,
+                     {"id": bad_id, "ticker": "QQQ", "stamp": "2020-01-01T09:30",
+                      "date": "2020-01-01", "expiry": "2020-01-01", "strikes": []})
+    assert server.store.get(server.CHAIN_COLLECTION, bad_id) is not None
+    removed = server._sweep_invalid_snapshots()
+    assert removed >= 1
+    assert server.store.get(server.CHAIN_COLLECTION, bad_id) is None, "zero-strike swept"
+    # A good QQQ snapshot survives the sweep.
+    good = client.get("/api/chain-history?ticker=QQQ").json()
+    assert good.get("strikes"), "valid snapshot preserved through sweep"
+    print(f"ok  sweep: removed {removed} invalid record(s), kept valid history")
+
+
 if __name__ == "__main__":
     test_full_chain_is_unrestricted_by_default()
     test_full_chain_bad_strikes_param_400()
@@ -112,4 +159,7 @@ if __name__ == "__main__":
     test_chain_history_day_series()
     test_chain_history_unknown_ticker_404()
     test_chain_history_missing_stamp_404()
+    test_snapshot_guard_rejects_empty_and_preserves_richer()
+    test_collector_captures_full_chain()
+    test_sweep_removes_invalid_records()
     print("\nAll chain-endpoint tests passed.")
