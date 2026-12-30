@@ -165,3 +165,8 @@ class MockChainProvider:
                 put_ask=round(max(0.05, bs_price(spot, k, ty, iv + 0.01, False)), 2),
             ))
         return rows, spot
+
+    def get_full_chain(self, ticker: str, expiry: str
+                       ) -> Tuple[List[StrikeRow], Optional[float]]:
+        """Unrestricted chain (wide ladder) — the mock stand-in for range=ALL."""
+        return self.get_chain(ticker, expiry, strike_count=400)

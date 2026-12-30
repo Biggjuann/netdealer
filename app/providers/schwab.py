@@ -64,15 +64,21 @@ class SchwabChainClient:
         return r
 
     def _chains_raw(self, ticker: str, from_date: str, to_date: str,
-                    strike_count: int, contract_type: str = "ALL") -> Optional[dict]:
-        r = self._get(f"{self.base}/marketdata/v1/chains", params={
+                    strike_count: Optional[int] = None, contract_type: str = "ALL",
+                    full: bool = False) -> Optional[dict]:
+        params = {
             "symbol": ticker.upper(),
             "contractType": contract_type,
             "fromDate": from_date,
             "toDate": to_date,
-            "strikeCount": strike_count,
             "includeUnderlyingQuote": "true",
-        })
+        }
+        if full:
+            # Every strike for the date range (no ATM window).
+            params["range"] = "ALL"
+        else:
+            params["strikeCount"] = strike_count or settings.strike_count
+        r = self._get(f"{self.base}/marketdata/v1/chains", params=params)
         if r is None or r.status_code != 200:
             log.warning("schwab chains %s %s..%s -> %s", ticker, from_date, to_date,
                         r.status_code if r else "no response")
@@ -148,6 +154,15 @@ class SchwabChainClient:
         """Merged per-strike call+put table for one expiry, plus the underlying price."""
         sc = strike_count or settings.strike_count
         data = self._chains_raw(ticker, expiry, expiry, strike_count=sc)
+        if not data:
+            return [], None
+        return self._rows_for_expiry(data, expiry), self._spot_from(data)
+
+    def get_full_chain(self, ticker: str, expiry: str
+                       ) -> Tuple[List[StrikeRow], Optional[float]]:
+        """The UNRESTRICTED chain for one expiry — every listed strike, no ATM
+        window (Schwab range=ALL)."""
+        data = self._chains_raw(ticker, expiry, expiry, full=True)
         if not data:
             return [], None
         return self._rows_for_expiry(data, expiry), self._spot_from(data)

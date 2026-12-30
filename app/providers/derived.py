@@ -84,6 +84,16 @@ class DerivedProvider:
         r = self._ratio(spec, spot)
         return _scale_rows(rows, r), round(spot * r, 2)
 
+    def get_full_chain(self, ticker: str, expiry: str):
+        spec = resolve(ticker)
+        if not spec:
+            return self.inner.get_full_chain(ticker, expiry)
+        rows, spot = self.inner.get_full_chain(spec["base"], expiry)
+        if not rows or not spot:
+            return rows, spot
+        r = self._ratio(spec, spot)
+        return _scale_rows(rows, r), round(spot * r, 2)
+
     def get_weekly_chain(self, ticker: str, week_index: int = 0,
                          within_days: Optional[int] = None,
                          strike_count: Optional[int] = None):

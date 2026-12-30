@@ -55,33 +55,72 @@ CS_COLLECTION = "credit_spreads"
 CHAIN_COLLECTION = "chain_history"
 
 
-def _trading_day() -> str:
-    """The ET calendar date to key a snapshot under (snapshots are per-day)."""
+# How many days of intraday snapshots to keep per ticker (bounds volume growth).
+CHAIN_HISTORY_DAYS = int(os.getenv("CHAIN_HISTORY_DAYS", "14"))
+
+
+def _et_now():
+    """Current time in US/Eastern (falls back to UTC if zoneinfo is unavailable)."""
     try:
         from zoneinfo import ZoneInfo
-        return dt.datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+        return dt.datetime.now(ZoneInfo("America/New_York"))
     except Exception:  # pragma: no cover - defensive
-        return dt.datetime.now(dt.timezone.utc).date().isoformat()
+        return dt.datetime.now(dt.timezone.utc)
+
+
+def _snap_stamp(now=None) -> str:
+    """ET minute timestamp, e.g. 2026-12-30T14:32 — the per-minute snapshot key."""
+    return (now or _et_now()).strftime("%Y-%m-%dT%H:%M")
+
+
+def _cheap_aggregates(rows, spot) -> dict:
+    """OI / volume totals computable straight off the rows (no full compute())."""
+    return {
+        "spot": round(spot, 4) if spot else None,
+        "strikes": len(rows),
+        "total_call_oi": round(sum(r.call_oi for r in rows)),
+        "total_put_oi": round(sum(r.put_oi for r in rows)),
+        "total_call_volume": round(sum(r.call_volume for r in rows)),
+        "total_put_volume": round(sum(r.put_volume for r in rows)),
+    }
+
+
+def _prune_history(tk: str) -> None:
+    """Drop snapshots for ``tk`` older than CHAIN_HISTORY_DAYS (by capture date)."""
+    try:
+        cutoff = (_et_now().date() - dt.timedelta(days=CHAIN_HISTORY_DAYS)).isoformat()
+        for rid in store.list_ids(CHAIN_COLLECTION, tk + ":"):
+            stamp = rid.split(":", 1)[1] if ":" in rid else ""
+            if stamp.split("T")[0] < cutoff:
+                store.delete(CHAIN_COLLECTION, rid)
+    except Exception as exc:  # pragma: no cover - defensive
+        log.warning("chain history prune %s failed: %s", tk, exc)
 
 
 def _snapshot_chain(ticker: str, expiry: str, rows, spot, summary: dict = None) -> None:
-    """Persist today's chain for ``ticker`` (overwrites earlier same-day capture)."""
+    """Persist a per-minute chain snapshot for ``ticker`` (overwrites within the
+    same ET minute). Builds an intraday time-series; old days are pruned."""
     tk = ticker.upper()
-    day = _trading_day()
+    now = _et_now()
+    stamp = _snap_stamp(now)
+    agg = _cheap_aggregates(rows, spot)
     rec = {
-        "id": f"{tk}:{day}",
+        "id": f"{tk}:{stamp}",
         "ticker": tk,
-        "date": day,
+        "stamp": stamp,                    # ET minute, e.g. 2026-12-30T14:32
+        "date": stamp.split("T")[0],       # ET day, for day-level queries
         "expiry": expiry,
-        "spot": round(spot, 4) if spot else None,
+        "spot": agg["spot"],
         "captured_ts": int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000),
         "mode": "live" if settings.live else "mock",
+        "aggregates": agg,
         "strikes": [asdict(r) for r in rows],
     }
     if summary:
         rec["summary"] = summary
     try:
         store.put(CHAIN_COLLECTION, rec["id"], rec)
+        _prune_history(tk)
     except Exception as exc:  # pragma: no cover - never let capture break a request
         log.warning("chain snapshot %s failed: %s", rec["id"], exc)
 
@@ -223,27 +262,46 @@ def net_dealer(ticker: str = Query(..., min_length=1),
 
 @app.get("/api/full-chain")
 def full_chain(ticker: str = Query(..., min_length=1),
-               expiry: str = Query(..., min_length=8)) -> JSONResponse:
+               expiry: str = Query(..., min_length=8),
+               strikes: str = Query("", description="N for an ATM window of N strikes; blank/0/all = the full unrestricted chain")
+               ) -> JSONResponse:
     """The full live option chain for one ticker/expiry: every strike's call +
-    put OI, volume, IV and ask, merged into one row per strike. Also captures a
-    daily snapshot so /api/chain-history can serve this day later.
+    put OI, volume, IV and ask, merged into one row per strike.
+
+    By default returns the UNRESTRICTED chain (every listed strike). Pass
+    ``strikes=N`` to get a bounded ATM window of N strikes instead. Also captures
+    a per-minute snapshot so /api/chain-history can serve it later.
     """
+    s = strikes.strip().lower()
+    window = None
+    if s and s not in ("0", "all", "full"):
+        try:
+            window = max(2, int(s))
+        except ValueError:
+            return JSONResponse({"error": "strikes must be an integer, 0, or 'all'"},
+                                status_code=400)
     try:
-        rows, spot = provider.get_chain(ticker, expiry, settings.strike_count)
+        if window is None:
+            fetch = getattr(provider, "get_full_chain", None)
+            rows, spot = (fetch(ticker, expiry) if fetch
+                          else provider.get_chain(ticker, expiry, 2000))
+        else:
+            rows, spot = provider.get_chain(ticker, expiry, window)
     except Exception as exc:  # pragma: no cover - network
         log.warning("full-chain %s %s failed: %s", ticker, expiry, exc)
         return JSONResponse({"error": f"chain fetch failed: {exc}"}, status_code=502)
     if not rows:
         return JSONResponse({"error": "no chain"}, status_code=502)
 
-    strikes = [asdict(r) for r in rows]
+    strike_rows = [asdict(r) for r in rows]
     _snapshot_chain(ticker, expiry, rows, spot)
     payload = {
         "ticker": ticker.upper(), "expiry": expiry,
         "mode": "live" if settings.live else "mock",
+        "unrestricted": window is None,
         "spot": round(spot, 4) if spot else None,
-        "count": len(strikes),
-        "strikes": strikes,
+        "count": len(strike_rows),
+        "strikes": strike_rows,
     }
     info = getattr(provider, "info", lambda _t: None)(ticker)
     if info:
@@ -252,29 +310,78 @@ def full_chain(ticker: str = Query(..., min_length=1),
     return JSONResponse(payload)
 
 
-@app.get("/api/chain-history")
-def chain_history(ticker: str = Query(..., min_length=1),
-                  date: str = Query("", description="YYYY-MM-DD; blank = latest snapshot")) -> JSONResponse:
-    """A stored option-chain snapshot for ``ticker`` on a past day.
+def _history_stamps(tk: str):
+    """All stored snapshot stamps for a ticker (ISO minute or legacy date)."""
+    return [i.split(":", 1)[1] for i in store.list_ids(CHAIN_COLLECTION, tk + ":")]
 
-    Snapshots are captured automatically whenever that ticker's chain is fetched
-    (via /api/full-chain or /api/net-dealer), one per trading day. Returns the
-    snapshot plus the list of dates available for the ticker. With no ``date``,
-    returns the most recent snapshot.
+
+@app.get("/api/chain-history")
+def chain_history(
+        ticker: str = Query(..., min_length=1),
+        at: str = Query("", description="exact snapshot stamp YYYY-MM-DDTHH:MM (ET) to fetch its full chain"),
+        date: str = Query("", description="YYYY-MM-DD (ET): return that day's intraday time-series index"),
+        ) -> JSONResponse:
+    """Stored option-chain snapshots for ``ticker``, captured per minute whenever
+    its chain is fetched (/api/full-chain or /api/net-dealer).
+
+    - no params            -> the latest full snapshot (strikes + aggregates)
+    - at=<YYYY-MM-DDTHH:MM> -> that exact minute's full snapshot
+    - date=<YYYY-MM-DD>     -> that day's minute-by-minute time-series: one light
+                              row per snapshot (stamp, spot, OI/vol aggregates,
+                              and the dealer summary when present), plus the list
+                              of stamps to fetch individually via ``at``.
+
+    Every response also carries ``available_dates`` and ``available_stamps``.
     """
     tk = ticker.upper()
-    ids = store.list_ids(CHAIN_COLLECTION, tk + ":")
-    dates = [i.split(":", 1)[1] for i in ids]
-    if not dates:
-        return JSONResponse({"ticker": tk, "available_dates": [],
+    stamps = _history_stamps(tk)
+    if not stamps:
+        return JSONResponse({"ticker": tk, "available_dates": [], "available_stamps": [],
                              "error": "no snapshots captured for this ticker yet"},
                             status_code=404)
-    want = date.strip() or dates[-1]
-    rec = store.get(CHAIN_COLLECTION, f"{tk}:{want}")
+    dates = sorted({s.split("T")[0] for s in stamps})
+
+    # A specific minute (or legacy date key) -> the full snapshot.
+    want = at.strip()
+    if want:
+        rec = store.get(CHAIN_COLLECTION, f"{tk}:{want}")
+        if not rec:
+            return JSONResponse({"ticker": tk, "at": want, "available_stamps": stamps,
+                                 "available_dates": dates,
+                                 "error": "no snapshot at that stamp"}, status_code=404)
+        rec["available_dates"] = dates
+        return JSONResponse(rec)
+
+    # A day -> the intraday time-series index (light rows, no strikes).
+    day = date.strip()
+    if day:
+        day_stamps = [s for s in stamps if s.split("T")[0] == day]
+        if not day_stamps:
+            return JSONResponse({"ticker": tk, "date": day, "available_dates": dates,
+                                 "available_stamps": stamps,
+                                 "error": "no snapshots for that date"}, status_code=404)
+        series = []
+        for s in day_stamps:
+            rec = store.get(CHAIN_COLLECTION, f"{tk}:{s}")
+            if not rec:
+                continue
+            row = {"stamp": rec.get("stamp", s), "expiry": rec.get("expiry"),
+                   "spot": rec.get("spot"), **(rec.get("aggregates") or {})}
+            if rec.get("summary"):
+                row["summary"] = rec["summary"]
+            series.append(row)
+        return JSONResponse({"ticker": tk, "date": day, "count": len(series),
+                             "stamps": day_stamps, "series": series,
+                             "available_dates": dates, "available_stamps": stamps})
+
+    # Default -> the latest full snapshot.
+    rec = store.get(CHAIN_COLLECTION, f"{tk}:{stamps[-1]}")
     if not rec:
-        return JSONResponse({"ticker": tk, "date": want, "available_dates": dates,
-                             "error": "no snapshot for that date"}, status_code=404)
+        return JSONResponse({"ticker": tk, "available_dates": dates,
+                             "available_stamps": stamps,
+                             "error": "latest snapshot unreadable"}, status_code=404)
     rec["available_dates"] = dates
+    rec["available_stamps"] = stamps
     return JSONResponse(rec)
 
 

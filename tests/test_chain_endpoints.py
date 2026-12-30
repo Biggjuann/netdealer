@@ -1,4 +1,5 @@
-"""Tests for /api/full-chain and /api/chain-history (mock provider)."""
+"""Tests for /api/full-chain (unrestricted + windowed) and /api/chain-history
+(per-minute snapshots), using the mock provider."""
 import os
 import sys
 
@@ -24,62 +25,91 @@ def _an_expiry(ticker="QQQ"):
     return exps[0]
 
 
-def test_full_chain_returns_every_strike():
+def test_full_chain_is_unrestricted_by_default():
     exp = _an_expiry("QQQ")
-    r = client.get(f"/api/full-chain?ticker=qqq&expiry={exp}")
-    assert r.status_code == 200, r.text
-    d = r.json()
-    assert d["ticker"] == "QQQ"
-    assert d["expiry"] == exp
+    full = client.get(f"/api/full-chain?ticker=qqq&expiry={exp}")
+    assert full.status_code == 200, full.text
+    d = full.json()
+    assert d["ticker"] == "QQQ" and d["expiry"] == exp
+    assert d["unrestricted"] is True
     assert d["spot"] and d["spot"] > 0
-    assert d["count"] == len(d["strikes"]) and d["count"] > 0
+    assert d["count"] == len(d["strikes"])
+    # Windowed call must be strictly smaller than the unrestricted chain.
+    win = client.get(f"/api/full-chain?ticker=QQQ&expiry={exp}&strikes=20").json()
+    assert win["unrestricted"] is False
+    assert win["count"] <= 21
+    assert d["count"] > win["count"], (d["count"], win["count"])
     row = d["strikes"][0]
     for f in ("strike", "call_oi", "put_oi", "call_iv", "put_iv",
               "call_volume", "put_volume", "call_ask", "put_ask"):
         assert f in row, f"missing field {f}"
-    print(f"ok  full-chain: {d['count']} strikes, spot {d['spot']}")
+    print(f"ok  full-chain: unrestricted={d['count']} strikes vs windowed={win['count']}")
 
 
-def test_chain_history_served_after_capture():
+def test_full_chain_bad_strikes_param_400():
     exp = _an_expiry("QQQ")
-    # A full-chain (or net-dealer) call captures today's snapshot.
+    r = client.get(f"/api/full-chain?ticker=QQQ&expiry={exp}&strikes=banana")
+    assert r.status_code == 400, r.text
+    print("ok  full-chain: non-integer strikes -> 400")
+
+
+def test_chain_history_latest_and_at():
+    exp = _an_expiry("QQQ")
+    client.get(f"/api/full-chain?ticker=QQQ&expiry={exp}")   # captures a minute snapshot
+    latest = client.get("/api/chain-history?ticker=QQQ")
+    assert latest.status_code == 200, latest.text
+    d = latest.json()
+    assert d["ticker"] == "QQQ"
+    assert d["strikes"], "latest snapshot carries the strikes"
+    assert d["aggregates"]["strikes"] == len(d["strikes"])
+    assert d["available_stamps"] and d["available_dates"]
+    stamp = d["stamp"]
+    assert "T" in stamp, f"stamp should be a minute timestamp, got {stamp}"
+    # Fetch that exact minute by stamp.
+    at = client.get(f"/api/chain-history?ticker=QQQ&at={stamp}")
+    assert at.status_code == 200, at.text
+    assert at.json()["stamp"] == stamp
+    print(f"ok  chain-history latest + at: stamp {stamp}, {len(d['strikes'])} strikes")
+
+
+def test_chain_history_day_series():
+    exp = _an_expiry("QQQ")
     client.get(f"/api/full-chain?ticker=QQQ&expiry={exp}")
-    r = client.get("/api/chain-history?ticker=QQQ")   # blank date -> latest
+    latest = client.get("/api/chain-history?ticker=QQQ").json()
+    day = latest["date"]
+    r = client.get(f"/api/chain-history?ticker=QQQ&date={day}")
     assert r.status_code == 200, r.text
     d = r.json()
-    assert d["ticker"] == "QQQ"
-    assert d["available_dates"], "should list at least one captured date"
-    assert d["date"] in d["available_dates"]
-    assert d["strikes"], "snapshot should carry the strikes"
-    # Exact-date fetch of the same snapshot works too.
-    r2 = client.get(f"/api/chain-history?ticker=QQQ&date={d['date']}")
-    assert r2.status_code == 200
-    assert r2.json()["date"] == d["date"]
-    print(f"ok  chain-history: {len(d['strikes'])} strikes on {d['date']}, "
-          f"dates={d['available_dates']}")
+    assert d["date"] == day
+    assert d["count"] == len(d["series"]) >= 1
+    row = d["series"][0]
+    # Light time-series rows carry aggregates but NOT the full strike list.
+    assert "spot" in row and "total_call_oi" in row and "total_put_oi" in row
+    assert "strikes" not in row or isinstance(row.get("strikes"), int)
+    print(f"ok  chain-history day series: {d['count']} intraday points on {day}")
 
 
 def test_chain_history_unknown_ticker_404():
-    r = client.get("/api/chain-history?ticker=ZZZZ&date=2026-01-01")
+    r = client.get("/api/chain-history?ticker=ZZZZ")
     assert r.status_code == 404, r.text
-    assert r.json()["available_dates"] == []
-    print("ok  chain-history: unknown ticker -> 404 with empty dates")
+    assert r.json()["available_stamps"] == []
+    print("ok  chain-history: unknown ticker -> 404")
 
 
-def test_chain_history_missing_date_404_lists_dates():
+def test_chain_history_missing_stamp_404():
     exp = _an_expiry("SPY")
     client.get(f"/api/full-chain?ticker=SPY&expiry={exp}")
-    r = client.get("/api/chain-history?ticker=SPY&date=1999-01-01")
+    r = client.get("/api/chain-history?ticker=SPY&at=1999-01-01T09:30")
     assert r.status_code == 404, r.text
-    d = r.json()
-    assert d["date"] == "1999-01-01"
-    assert d["available_dates"], "should still list the captured dates"
-    print(f"ok  chain-history: missing date -> 404, available={d['available_dates']}")
+    assert r.json()["available_stamps"], "should still list captured stamps"
+    print("ok  chain-history: missing stamp -> 404 with available_stamps")
 
 
 if __name__ == "__main__":
-    test_full_chain_returns_every_strike()
-    test_chain_history_served_after_capture()
+    test_full_chain_is_unrestricted_by_default()
+    test_full_chain_bad_strikes_param_400()
+    test_chain_history_latest_and_at()
+    test_chain_history_day_series()
     test_chain_history_unknown_ticker_404()
-    test_chain_history_missing_date_404_lists_dates()
+    test_chain_history_missing_stamp_404()
     print("\nAll chain-endpoint tests passed.")
